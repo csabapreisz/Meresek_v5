@@ -1,0 +1,7 @@
+[wokwi]
+version = 1
+firmware = "build/flasher_args.json"
+rfc2217ServerPort = 4000
+[[net.forward]]
+from = "localhost:5000"
+to = "target:5000"
