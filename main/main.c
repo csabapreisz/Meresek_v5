@@ -6,6 +6,7 @@
 #include <freertos/task.h>
 #include <unistd.h>
 #include <stdbool.h>
+#include <errno.h>
 #include "esp_timer.h"
 #include "freertos/queue.h"
 #include "esp_event.h"
@@ -13,11 +14,14 @@
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 #include "lwip/sockets.h"
+#include "freertos/event_groups.h"
 
 #define PI 3.14159265
 #define MINTAK_SZAMA 256
 #define MINTAVETEL_HZ 25600.0f
 #define SPEKTRUMPONTOK (MINTAK_SZAMA / 2 + 1)
+#define REFERENCIA_BLOKKOK 50U
+#define RMS_ELTERES_HATAR  0.10f  // m/s², a tesztjelhez
 
 typedef struct {
     unsigned blokk;
@@ -27,6 +31,11 @@ typedef struct {
 } Spektrum;
 
 static QueueHandle_t spektrum_sor;
+
+#define MERES_KERVE  (1U << 0)
+#define MERES_LEALLT (1U << 1)
+
+static EventGroupHandle_t meres_jelek;
 
 static void tesztjel_keszites(float ertekek[], int meret, float frekvencia_hz, float amplitudo2){
     const float amplitudo1 = 2.0f;
@@ -165,27 +174,49 @@ static void tcp_proba(void *argumentum)
         listen(szerver, 1) < 0) {
         perror("Az 5000-es port megnyitása");
     } else {
-        puts("TCP: várom a Python kapcsolódását.");
+        for (;;) {
+            puts("TCP: várom a Python kapcsolódását.");
 
-        // A Python klienssel való kapcsolódás elfogadása
-        int kapcsolat = accept(szerver, NULL, NULL);
-        if (kapcsolat < 0) {
-            perror("A Python-kliens kapcsolatának fogadása");
-        } else {
-            puts("TCP: a Python-kliens csatlakozott.");
-
-            const char uzenet[] = "KAPCSOLAT_RENDBEN\n";
-            const size_t hossz = sizeof(uzenet) - 1;
-            ssize_t elkuldve = send(kapcsolat, uzenet, hossz, 0);
-
-            if (elkuldve < 0) {
-                perror("A próbaüzenet küldése");
-            } else if ((size_t)elkuldve < hossz) {
-                printf("TCP: részleges küldés, %zu bájtból %zu ment el.\n", hossz, (size_t)elkuldve);
+            int kapcsolat = accept(szerver, NULL, NULL);
+            if (kapcsolat < 0) {
+                perror("TCP-kapcsolat fogadása");
+                break;
             } else {
-                while(spektrum_kuldese(kapcsolat)) {/*A spektrumadatok folyamatos küldése*/}
-            }
+                puts("TCP: a Python-kliens csatlakozott.");
 
+                const char uzenet[] = "KAPCSOLAT_RENDBEN\n";
+                const size_t hossz = sizeof(uzenet) - 1;
+                if (tcp_kuldes(kapcsolat, uzenet, hossz)) {
+                    puts("TCP: várom az indítási parancsot.");
+                    char parancs;
+                    ssize_t darab = recv(kapcsolat, &parancs, 1, 0);
+                    if (darab == 1 && parancs == 'I') {  // Indítási parancs fogadása
+                        puts("Elindult a spektrumadatok küldése.");
+                        xEventGroupSetBits(meres_jelek, MERES_KERVE);
+                        while(spektrum_kuldese(kapcsolat)) {
+                            darab = recv(kapcsolat, &parancs, 1, MSG_DONTWAIT);
+                            if (darab < 0) {
+                                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                                    continue;  // Nincs új parancs, jöhet a következő spektrum.
+                                }
+                                perror("TCP-parancs fogadása");
+                                break;
+                            }
+
+                            if (darab == 0) {
+                                break;  // A Python lezárta a kapcsolatot.
+                            }
+                            
+                            if (parancs == 'L') {  // Leállítási parancs
+                                puts("A Python leállította a spektrumküldést.");
+                                break;
+                            }
+                        }
+                        xEventGroupClearBits(meres_jelek, MERES_KERVE);
+                        xEventGroupWaitBits(meres_jelek, MERES_LEALLT, pdTRUE, pdTRUE, portMAX_DELAY);
+                    }
+                }
+            }
             close(kapcsolat);
         }
     }
@@ -247,7 +278,6 @@ static void wifi_inditasa(void)
 void app_main(void)
 {
     static Spektrum eredmeny;
-    int64_t max_feldolgozasi_ido_us = 0.0f;
 
     esp_err_t hiba;
     hiba = dsps_fft2r_init_fc32(NULL, CONFIG_DSP_MAX_FFT_SIZE);  // Az FFT inicializálása
@@ -267,45 +297,95 @@ void app_main(void)
         puts("Nem sikerült létrehozni a spektrum üzenetsorát.");
         return;
     }
+
+    meres_jelek = xEventGroupCreate();
+    if (meres_jelek == NULL) {
+        puts("Nem sikerült létrehozni a mérésvezérlést.");
+        vQueueDelete(spektrum_sor);
+        return;
+    }
+
     wifi_inditasa();
 
-    TickType_t elozo_ebredes = xTaskGetTickCount();
+    for (;;) {
+        xEventGroupWaitBits(meres_jelek, MERES_KERVE, pdFALSE, pdTRUE, portMAX_DELAY);
 
-    unsigned varakozas_nelkul = 0;
+        TickType_t elozo_ebredes = xTaskGetTickCount();
+        unsigned varakozas_nelkul = 0;
+        unsigned referencia_db = 0;
+        float referencia_osszeg = 0.0f;
+        bool elozo_elteres = false;
+        int64_t max_feldolgozasi_ido_us = 0;
 
-    for (unsigned blokk = 0; ; blokk++) {
-        const float *ertekek = jel_400;
-        if (blokk % 200 >= 100) {
-            ertekek = jel_400_1200;
+        for (unsigned blokk = 0; ; blokk++) {
+            if ((xEventGroupGetBits(meres_jelek) & MERES_KERVE) == 0) {
+                break;
+            }
+
+            const float *ertekek = jel_400;
+            if (blokk % 200 >= 100) {
+                ertekek = jel_400_1200;
+            }
+                
+            int64_t start_us = esp_timer_get_time();
+            float rms=effektiv_ertek(ertekek, MINTAK_SZAMA);
+            float dominans=dominans_frekvencia(ertekek, MINTAK_SZAMA, MINTAVETEL_HZ, eredmeny.amplitudok);
+            bool most_elter = elozo_elteres;
+
+            if (isfinite(rms) && isfinite(dominans)) {
+                if (referencia_db < REFERENCIA_BLOKKOK) {
+                    referencia_osszeg += rms;
+                    referencia_db++;
+                } else {
+                    float referencia_rms = referencia_osszeg / (float)referencia_db;
+                    float kulonbseg = fabsf(rms - referencia_rms);
+                    if (kulonbseg > RMS_ELTERES_HATAR) {
+                        most_elter = true;
+                    } else {
+                        most_elter = false;
+                    }
+                }
+            }
+            int64_t feldolgozasi_ido_us = esp_timer_get_time() - start_us;
+            if (feldolgozasi_ido_us > max_feldolgozasi_ido_us) {
+                max_feldolgozasi_ido_us = feldolgozasi_ido_us;
+            }
+
+            if (most_elter != elozo_elteres) {
+                if (most_elter) {
+                    printf("%u. blokk: eltérés a referenciától, RMS = %.4f m/s²\n", blokk, rms);
+                } else {
+                    printf("%u. blokk: visszatérés a referenciasávba, RMS = %.4f m/s²\n", blokk, rms);
+                }
+                elozo_elteres = most_elter;
+            }
+
+            if (isnan(dominans)) {
+                printf("FFT-hiba a %u. blokkban.\n", blokk);
+            } else if (blokk % 100 == 0) {
+                eredmeny.blokk = blokk;
+                eredmeny.rms = rms;
+                eredmeny.dominans_hz = dominans;
+                xQueueOverwrite(spektrum_sor, &eredmeny);
+            }
+
+            if (xTaskDelayUntil(&elozo_ebredes, pdMS_TO_TICKS(10)) == pdFALSE) {
+                varakozas_nelkul++;
+            }
+
+            if (blokk % 100 == 99) {
+                printf("Max. RMS+FFT idő: %lld us, várakozás nélkül: %u/100\n", (long long)max_feldolgozasi_ido_us, varakozas_nelkul);
+
+                max_feldolgozasi_ido_us = 0;
+                varakozas_nelkul = 0;
+            }
+            
         }
-        
-        int64_t start_us = esp_timer_get_time();
-        float rms=effektiv_ertek(ertekek, MINTAK_SZAMA);
-        float dominans=dominans_frekvencia(ertekek, MINTAK_SZAMA, MINTAVETEL_HZ, eredmeny.amplitudok);
-        int64_t feldolgozasi_ido_us = esp_timer_get_time() - start_us;
-        if (feldolgozasi_ido_us > max_feldolgozasi_ido_us) {
-            max_feldolgozasi_ido_us = feldolgozasi_ido_us;
-        }
 
-        if (isnan(dominans)) {
-            printf("FFT-hiba a %u. blokkban.\n", blokk);
-        } else if (blokk % 100 == 0) {
-            eredmeny.blokk = blokk;
-            eredmeny.rms = rms;
-            eredmeny.dominans_hz = dominans;
-            xQueueOverwrite(spektrum_sor, &eredmeny);
-        }
-
-        if (xTaskDelayUntil(&elozo_ebredes, pdMS_TO_TICKS(10)) == pdFALSE) {
-            varakozas_nelkul++;
-        }
-
-        if (blokk % 100 == 99) {
-            printf("Max. RMS+FFT idő: %lld us, várakozás nélkül: %u/100\n",
-                (long long)max_feldolgozasi_ido_us, varakozas_nelkul);
-
-            max_feldolgozasi_ido_us = 0;
-            varakozas_nelkul = 0;
-        }
+        xQueueReset(spektrum_sor);
+        puts("A mérési feladat leállt.");
+        xEventGroupSetBits(meres_jelek, MERES_LEALLT);
     }
+
+
 }

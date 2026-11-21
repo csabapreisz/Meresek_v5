@@ -1,64 +1,99 @@
 from pathlib import Path
+from datetime import datetime
 
 import matplotlib.pyplot as plt
 import numpy as np
 import serial
+import socket
+import csv
 
-abra, tengely = plt.subplots()
-frekvenciak = np.arange(129)*25600/256
+frekvenciak = [i * 100 for i in range(129)]
 
-vonal, = tengely.plot(frekvenciak, np.zeros(len(frekvenciak)), ".-")
+abra, tengely = plt.subplots(
+    num="Spektrum",
+    figsize=(10, 5),
+    layout="constrained"
+)
+
+vonalak = tengely.vlines(frekvenciak, ymin=0, ymax=0, colors="tab:blue", linewidths=1.7)
+
 tengely.set_xlim(0, frekvenciak[-1])
-tengely.set_xlabel("Frekvencia [Hz]")
 tengely.set_ylim(0, 2.5)
+tengely.set_xlabel("Frekvencia [Hz]")
 tengely.set_ylabel("Gyorsulásamplitúdó [m/s²]")
-tengely.set_title("Várakozás az első mérésre")
 
-plt.show(block=False)
+tengely.set_axisbelow(True)
+tengely.grid(axis="y", color="0.85", linewidth=0.7)
 
-with serial.serial_for_url("rfc2217://localhost:4000", baudrate=115200, timeout=2) as kapcsolat:
-        aktualis_blokk = None
-        amplitudok = []
+abra.suptitle("A gyorsulás amplitúdóspektruma", fontsize=15, fontweight="bold")
+allapotsor = tengely.set_title("Várakozás az első blokkra", loc="left", fontsize=10)
 
-        while plt.fignum_exists(abra.number):
-            while kapcsolat.in_waiting > 0:
-                sor = kapcsolat.readline().decode("utf-8", errors="replace").strip()
-                print(repr(sor))
-                if not sor.startswith("PONT,"):
-                    continue
+aktualis_blokk = None
+amplitudok = []
 
-                mezok = sor.split(",")
-                blokk = int(mezok[1])
+with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
+    input("Kapcsolódva, a spektrumküldés indításához nyomj Entert.")
+
+    kapcsolat.sendall(b"I") # Indítási parancs küldése a szervernek
+    def leallitas_kerese(esemeny):
+        if esemeny.key == "escape":
+            abra.canvas.mpl_disconnect(billentyu_azonosito)
+            kapcsolat.sendall(b"L") # Leállítási parancs küldése a szervernek
+            print("Leállítási parancs elküldve.")
+    billentyu_azonosito = abra.canvas.mpl_connect("key_press_event", leallitas_kerese)
+
+    mappa = Path(__file__).resolve().parent / "meresi_adatok"
+    mappa.mkdir(exist_ok=True)
+    fajlnev = datetime.now().strftime("tesztjel_%Y%m%d_%H%M%S_%f.csv")
+    utvonal = mappa / fajlnev
+
+    with (
+        kapcsolat.makefile("r", encoding="utf-8") as sorok,
+        utvonal.open("x", encoding="utf-8", newline="") as fajl,
+    ):
+        csv_iro = csv.writer(fajl, delimiter=";")
+
+        fejlec = ["blokk", "blokkkezdet_s", "rms_m_s2", "dominans_hz"]
+        for frekvencia in frekvenciak:
+            fejlec.append(f"amplitudo_{frekvencia}Hz_m_s2")
+        csv_iro.writerow(fejlec)
+
+        print(f"A mérés fájlja: {utvonal}")
+        kapcsolat.sendall(b"I")
+        plt.show(block=False)
+        for sor in sorok:
+            if not plt.fignum_exists(abra.number):
+                break
+
+            mezok = sor.strip().split(",")
+            if len(mezok) != 4:
+                continue
+
+            if mezok[0] == "BLOKK":
+                aktualis_blokk = int(mezok[1])
+                rms = float(mezok[2])
+                dominans_hz = float(mezok[3])
+                amplitudok = []
+
+            elif mezok[0] == "PONT" and int(mezok[1]) == aktualis_blokk:
                 index = int(mezok[2])
-
-                if index == 0:
-                    aktualis_blokk = blokk
-                    amplitudok.clear()
-
-                if blokk != aktualis_blokk or index != len(amplitudok):
+                if index != len(amplitudok):
+                    aktualis_blokk = None
                     continue
 
                 amplitudok.append(float(mezok[3]))
-                
-                if index == 128:
-                    print(f"{blokk}. blokk | {len(amplitudok)} pont | "
-                    f"400 Hz: {amplitudok[4]:.2f} m/s² | "
-                    f"1200 Hz: {amplitudok[12]:.2f} m/s²")
-                    vonal.set_ydata(amplitudok)
-                    tengely.set_title(f"{blokk}. mérési blokk")
-            plt.pause(0.02)
-            
 
-            
+                if len(amplitudok) == 129:
+                    blokkkezdet_s = aktualis_blokk * 256 / 25_600
+                    meresi_sor = [aktualis_blokk, blokkkezdet_s, rms, dominans_hz] + amplitudok
+                    csv_iro.writerow(meresi_sor)
+                    fajl.flush()
+                    szakaszok = []
+                    for frekvencia, amplitudo in zip(frekvenciak, amplitudok):
+                        szakaszok.append([(frekvencia, 0), (frekvencia, amplitudo)])
+                    vonalak.set_segments(szakaszok)
+                    allapotsor.set_text(f"{aktualis_blokk}. blokk    |    RMS: {rms:.3f} m/s²    |    "f"Domináns frekvencia: {dominans_hz:.0f} Hz")
+                    abra.canvas.draw_idle()
+                    plt.pause(0.02)
 
-# fajl = Path(__file__).with_name("spektrum.csv")
-
-# frekvencia_hz, amplitudo = np.loadtxt(
-#     fajl, delimiter=",", skiprows=1, unpack=True
-# )
-
-# plt.stem(frekvencia_hz, amplitudo)
-# plt.xlabel("Frekvencia [Hz]")
-# plt.ylabel("Amplitudó [m/s²]")
-# plt.title("Spektrum")
-# plt.show()
+plt.close(abra)
