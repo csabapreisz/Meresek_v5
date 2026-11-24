@@ -9,6 +9,8 @@ import csv
 
 frekvenciak = [i * 100 for i in range(129)]
 
+allapot_nevek = {"G": "Referenciagyűjtés", "R": "Referenciasávban", "E": "Eltérés"}
+
 abra, tengely = plt.subplots(
     num="Spektrum",
     figsize=(10, 5),
@@ -56,6 +58,7 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
         fejlec = ["blokk", "blokkkezdet_s", "rms_m_s2", "dominans_hz"]
         for frekvencia in frekvenciak:
             fejlec.append(f"amplitudo_{frekvencia}Hz_m_s2")
+        fejlec.append("allapot")
         csv_iro.writerow(fejlec)
 
         print(f"A mérés fájlja: {utvonal}")
@@ -66,6 +69,10 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
                 break
 
             mezok = sor.strip().split(",")
+            if len(mezok) == 3 and mezok[0] == "ALLAPOT":
+                if int(mezok[1]) == aktualis_blokk:
+                    allapot = allapot_nevek.get(mezok[2], "Ismeretlen")
+                continue
             if len(mezok) != 4:
                 continue
 
@@ -74,6 +81,7 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
                 rms = float(mezok[2])
                 dominans_hz = float(mezok[3])
                 amplitudok = []
+                allapot = "Nincs állapotadat"
 
             elif mezok[0] == "PONT" and int(mezok[1]) == aktualis_blokk:
                 index = int(mezok[2])
@@ -86,13 +94,14 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
                 if len(amplitudok) == 129:
                     blokkkezdet_s = aktualis_blokk * 256 / 25_600
                     meresi_sor = [aktualis_blokk, blokkkezdet_s, rms, dominans_hz] + amplitudok
+                    meresi_sor.append(allapot)
                     csv_iro.writerow(meresi_sor)
                     fajl.flush()
                     szakaszok = []
                     for frekvencia, amplitudo in zip(frekvenciak, amplitudok):
                         szakaszok.append([(frekvencia, 0), (frekvencia, amplitudo)])
                     vonalak.set_segments(szakaszok)
-                    allapotsor.set_text(f"{aktualis_blokk}. blokk    |    RMS: {rms:.3f} m/s²    |    "f"Domináns frekvencia: {dominans_hz:.0f} Hz")
+                    allapotsor.set_text(f"{aktualis_blokk}. blokk    |    RMS: {rms:.3f} m/s²    |    "f"Domináns frekvencia: {dominans_hz:.0f} Hz    |    Állapot: {allapot}")
                     abra.canvas.draw_idle()
                     plt.pause(0.02)
 
