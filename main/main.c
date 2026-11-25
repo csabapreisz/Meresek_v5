@@ -25,6 +25,8 @@
 #define REFERENCIA_BLOKKOK 50U
 #define RMS_ELTERES_HATAR  0.10f  // m/s², a tesztjelhez
 
+
+
 typedef struct {
     unsigned blokk;
     float rms;
@@ -58,8 +60,7 @@ static void tesztjel_keszites(float ertekek[], int meret, float frekvencia_hz, f
 }
 
 // A gyorsulásmérőn érkező adatok átváltása
-static float kx134_gyorsulas_m_s2(uint8_t felso_bajt, uint8_t also_bajt)
-{
+static float kx134_gyorsulas_m_s2(uint8_t felso_bajt, uint8_t also_bajt) {
     int32_t nyers = (int32_t)felso_bajt * 256 + also_bajt;  // A felső bájtot egy bájttal alrébb kell tolni
 
     if (nyers >= 32768) {
@@ -77,8 +78,7 @@ static unsigned kx134_puffer_mintak_szama(uint8_t felso_bajt, uint8_t also_bajt)
 }
 
 // A gyorsulásmérő választott regiszterének olvasása
-static esp_err_t kx134_regiszter_olvasas(spi_device_handle_t szenzor, uint8_t cim, uint8_t *ertek)
-{
+static esp_err_t kx134_regiszter_olvasas(spi_device_handle_t szenzor, uint8_t cim, uint8_t *ertek) {
     spi_transaction_t olvasas = {
         .length = 16,
         .flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA,
@@ -95,8 +95,7 @@ static esp_err_t kx134_regiszter_olvasas(spi_device_handle_t szenzor, uint8_t ci
 }
 
 // A gyorsulásmérő választott regiszterének írása
-static esp_err_t kx134_regiszter_iras(spi_device_handle_t szenzor, uint8_t cim, uint8_t ertek)
-{
+static esp_err_t kx134_regiszter_iras(spi_device_handle_t szenzor, uint8_t cim, uint8_t ertek) {
     spi_transaction_t iras = {
         .length = 16,
         .flags = SPI_TRANS_USE_TXDATA,
@@ -130,8 +129,7 @@ static esp_err_t kx134_minta_olvasas(spi_device_handle_t szenzor, uint8_t kezdoc
 }
 
 // Új minta olvasása a gyorsulásmérő jelzésére
-static esp_err_t kx134_friss_minta_olvasas(spi_device_handle_t szenzor, uint8_t minta[6])
-{
+static esp_err_t kx134_friss_minta_olvasas(spi_device_handle_t szenzor, uint8_t minta[6]) {
     const int64_t hatarido_us = esp_timer_get_time() + 1500000;
 
     while (esp_timer_get_time() < hatarido_us) {
@@ -152,8 +150,7 @@ static esp_err_t kx134_friss_minta_olvasas(spi_device_handle_t szenzor, uint8_t 
 }
 
 // A gyorsulásmérő pufferében tárolt bájtok számának lekérése 
-static esp_err_t kx134_pufferszint_olvasas(spi_device_handle_t szenzor, unsigned *mintak_szama)
-{
+static esp_err_t kx134_pufferszint_olvasas(spi_device_handle_t szenzor, unsigned *mintak_szama) {
     spi_transaction_t olvasas = {
         .length = 24,
         .flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA,
@@ -172,8 +169,7 @@ static esp_err_t kx134_pufferszint_olvasas(spi_device_handle_t szenzor, unsigned
 }
 
 // Egy X–Y–Z minta hozzáadása a mérési blokkhoz, ha van még hely
-static bool minta_hozzaadasa(MeresiBlokk *blokk, const uint8_t minta[6])
-{
+static bool minta_hozzaadasa(MeresiBlokk *blokk, const uint8_t minta[6]) {
     if (blokk->darab >= MINTAK_SZAMA) {
         return false;
     }
@@ -188,8 +184,7 @@ static bool minta_hozzaadasa(MeresiBlokk *blokk, const uint8_t minta[6])
 }
 
 // A FIFO-ban várakozó teljes mintáknak a mérési blokk szabad helyeire való olvasása
-static esp_err_t kx134_blokk_bovitese(spi_device_handle_t szenzor, MeresiBlokk *blokk)
-{
+static esp_err_t kx134_blokk_bovitese(spi_device_handle_t szenzor, MeresiBlokk *blokk) {
     unsigned elerheto;
     esp_err_t hiba = kx134_pufferszint_olvasas(szenzor, &elerheto);
     if (hiba != ESP_OK) {
@@ -209,104 +204,23 @@ static esp_err_t kx134_blokk_bovitese(spi_device_handle_t szenzor, MeresiBlokk *
     return ESP_OK;
 }
 
-// A gyorsulásmérő azonosítása SPI-n keresztül
-static void kx134_azonositas(void)
-{
-    spi_bus_config_t busz = {
-        .sclk_io_num = 7,   // SCLK/SCL - GPIO7
-        .mosi_io_num = 9,   // MOSI/SDI - GPIO9
-        .miso_io_num = 8,   // MISO/SDO - GPIO8
-        .quadwp_io_num = -1, .quadhd_io_num = -1,
-        .data4_io_num = -1, .data5_io_num = -1,
-        .data6_io_num = -1, .data7_io_num = -1
-    };
+// Egy teljes mérési blokk összegyűjtése a gyorsulásmérő FIFO-jából
+static esp_err_t kx134_blokk_olvasas(spi_device_handle_t szenzor, MeresiBlokk *blokk) {
+    
+    esp_err_t hiba = ESP_OK;
+    blokk->darab = 0;
+    const int64_t hatarido_us = esp_timer_get_time() + 100000;
 
-    spi_device_interface_config_t beallitas = {
-        .spics_io_num = 2,  // nCS - GPIO2
-        .clock_speed_hz = 8000000,  // 8 MHz
-        .mode = 0,
-        .queue_size = 1
-    };
-
-    spi_device_handle_t szenzor;
-    ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &busz, SPI_DMA_DISABLED));
-    ESP_ERROR_CHECK(spi_bus_add_device(SPI2_HOST, &beallitas, &szenzor));
-
-    vTaskDelay(pdMS_TO_TICKS(100));  // Idő a szenzor bekapcsolására
-
-    uint8_t azonosito;
-    ESP_ERROR_CHECK(kx134_regiszter_olvasas(szenzor, 0x13, &azonosito));
-    printf("A gyorsulásmérő válasza: 0x%02X\n", (unsigned)azonosito);
-
-    if (azonosito == 0x46) {
-        puts("A gyorsulásmérő azonosítva: KX134-1211.");
-
-        uint8_t tesztvalasz;
-        ESP_ERROR_CHECK(kx134_regiszter_olvasas(szenzor, 0x12, &tesztvalasz));
-        printf("A gyorsulásmérő tesztválasza: 0x%02X\n", (unsigned)tesztvalasz);
-
-        const uint8_t mintavetel_regiszter = 0x21;
-        const uint8_t mintavetel_beallitas = 0b00001111;
-        uint8_t mintavetel_visszaolvasott;
-
-        ESP_ERROR_CHECK(kx134_regiszter_iras(szenzor, 0x1B, 0b00000000));
-        ESP_ERROR_CHECK(kx134_regiszter_iras(szenzor, mintavetel_regiszter, mintavetel_beallitas));
-        ESP_ERROR_CHECK(kx134_regiszter_olvasas(szenzor, mintavetel_regiszter, &mintavetel_visszaolvasott));
-
-        const uint8_t puffer_regiszter = 0x5F;
-        const uint8_t puffer_beallitas = 0b11000000;
-        uint8_t puffer_visszaolvasott;
-
-        ESP_ERROR_CHECK(kx134_regiszter_iras(szenzor, puffer_regiszter, puffer_beallitas));
-        ESP_ERROR_CHECK(kx134_regiszter_olvasas(szenzor, puffer_regiszter, &puffer_visszaolvasott));
-
-        if (mintavetel_visszaolvasott == mintavetel_beallitas && puffer_visszaolvasott == puffer_beallitas) {
-            puts("A mintavételi beállítás rendben.");
-
-            uint8_t minta[6];
-            esp_err_t hiba = kx134_regiszter_iras(szenzor, 0x1B, 0b11100000);   // A mérés, a nagy teljesítményű üzemmód és a friss adat jelzésének bekapcsolása
-
-            if (hiba == ESP_OK) {
-                hiba = kx134_friss_minta_olvasas(szenzor, minta);
-            }
-
-            if (hiba == ESP_OK) {
-                float x = kx134_gyorsulas_m_s2(minta[1], minta[0]);
-                float y = kx134_gyorsulas_m_s2(minta[3], minta[2]);
-                float z = kx134_gyorsulas_m_s2(minta[5], minta[4]);
-                printf("Szenzorminta: x %.3f [m/s²], y %.3f [m/s²], z %.3f [m/s²]\n", x, y, z);
-
-                static MeresiBlokk szenzorblokk;
-                szenzorblokk.darab = 0;
-
-                hiba = kx134_blokk_bovitese(szenzor, &szenzorblokk);
-                if (hiba == ESP_OK) {
-                    printf("A szenzorblokkba került minták száma: %u\n", szenzorblokk.darab);
-                } else {
-                    printf("A szenzorblokk feltöltésének hibája: %s\n", esp_err_to_name(hiba));
-                }
-
-            } else {
-                printf("A mintavételi próba hibája: %s\n", esp_err_to_name(hiba));
-            }
-
-            esp_err_t leallitas = kx134_regiszter_iras(szenzor, 0x1B, 0b01100000);  // Visszatérés készenléti módba
-            if (leallitas != ESP_OK) {
-                printf("Hiba a készenlétre váltáskor: %s\n", esp_err_to_name(leallitas));
-            }
-
-        } else {
-            puts("Eltérő beállítás:");
-            printf("Mintavételi regiszter: várt 0x%02X, visszaolvasva 0x%02X\n", (unsigned)mintavetel_beallitas, (unsigned)mintavetel_visszaolvasott);
-            printf("Pufferregiszter: várt 0x%02X, visszaolvasva 0x%02X\n", (unsigned)puffer_beallitas, (unsigned)puffer_visszaolvasott);
+    while (blokk->darab < MINTAK_SZAMA && hiba == ESP_OK) {
+        if (esp_timer_get_time() >= hatarido_us) {
+            hiba = ESP_ERR_TIMEOUT;
+            break;
         }
 
-    } else {
-        puts("A KX134 azonosítása sikertelen, a szenzoros mérés kimarad.");
+        hiba = kx134_blokk_bovitese(szenzor, blokk);
     }
 
-    ESP_ERROR_CHECK(spi_bus_remove_device(szenzor));
-    ESP_ERROR_CHECK(spi_bus_free(SPI2_HOST));
+    return hiba;
 }
 
 // Az effektív érték (RMS) számítása
@@ -378,8 +292,7 @@ static float dominans_frekvencia(const float ertekek[], int meret, float mintave
 }
 
 // Egy sor küldése TCP-kapcsolaton keresztül a Python kliensnek
-static bool tcp_kuldes(int kapcsolat, const char *sor, size_t hossz)
-{
+static bool tcp_kuldes(int kapcsolat, const char *sor, size_t hossz) {
     size_t elkuldve = 0;
 
     while (elkuldve < hossz) {
@@ -394,8 +307,7 @@ static bool tcp_kuldes(int kapcsolat, const char *sor, size_t hossz)
 }
 
 // A spektrumadatok küldése
-static bool spektrum_kuldese(int kapcsolat)
-{
+static bool spektrum_kuldese(int kapcsolat) {
     static Spektrum adat;
     char sor[128];
 
@@ -429,8 +341,7 @@ static bool spektrum_kuldese(int kapcsolat)
 }
 
 // TCP-kapcsolat létrehozása és a Python klienssel való kommunikáció
-static void tcp_proba(void *argumentum)
-{
+static void tcp_proba(void *argumentum) {
     (void)argumentum;
     puts("TCP: beléptem a tcp_proba függvénybe.");
 
@@ -498,14 +409,12 @@ static void tcp_proba(void *argumentum)
             close(kapcsolat);
         }
     }
-
     close(szerver);
     vTaskDelete(NULL);
 }
 
 // Wi-Fi eseménykezelő
-static void wifi_esemeny(void *argumentum, esp_event_base_t tipus, int32_t azonosito, void *adat)
-{
+static void wifi_esemeny(void *argumentum, esp_event_base_t tipus, int32_t azonosito, void *adat) {
     (void)argumentum;
 
     if (tipus == WIFI_EVENT && azonosito == WIFI_EVENT_STA_START) {
@@ -513,26 +422,24 @@ static void wifi_esemeny(void *argumentum, esp_event_base_t tipus, int32_t azono
     }
 
     if (tipus == IP_EVENT && azonosito == IP_EVENT_STA_GOT_IP) {
-    const ip_event_got_ip_t *esemeny = adat;
-    printf("Wi-Fi IP-cím: " IPSTR "\n", IP2STR(&esemeny->ip_info.ip));
+        const ip_event_got_ip_t *esemeny = adat;
+        printf("Wi-Fi IP-cím: " IPSTR "\n", IP2STR(&esemeny->ip_info.ip));
 
-    static bool proba_inditva = false;
-    if (!proba_inditva) {
-        puts("TCP: indítom a próbafeladatot.");
+        static bool proba_inditva = false;
+        if (!proba_inditva) {
+            puts("TCP: indítom a próbafeladatot.");
 
-        if (xTaskCreate(tcp_proba, "tcp_proba", 4096, NULL,
-                        tskIDLE_PRIORITY + 1, NULL) == pdPASS) {
-            proba_inditva = true;
-        } else {
-            puts("TCP: nem sikerült létrehozni a próbafeladatot.");
+            if (xTaskCreate(tcp_proba, "tcp_proba", 4096, NULL, tskIDLE_PRIORITY + 1, NULL) == pdPASS) {
+                proba_inditva = true;
+            } else {
+                puts("TCP: nem sikerült létrehozni a próbafeladatot.");
+            }
         }
     }
 }
-}
 
 // Wi-Fi indítása és konfigurálása
-static void wifi_inditasa(void)
-{
+static void wifi_inditasa(void) {
     ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -553,8 +460,161 @@ static void wifi_inditasa(void)
     ESP_ERROR_CHECK(esp_wifi_start());
 }
 
-void app_main(void)
-{
+// A gyorsulásmérő SPI-kapcsolatának inicializálása
+static spi_device_handle_t kx134_spi_inditasa(void) {
+    spi_bus_config_t busz = {
+        .sclk_io_num = 7,   // SCLK/SCL - GPIO7
+        .mosi_io_num = 9,   // MOSI/SDI - GPIO9
+        .miso_io_num = 8,   // MISO/SDO - GPIO8
+        .quadwp_io_num = -1, .quadhd_io_num = -1,
+        .data4_io_num = -1, .data5_io_num = -1,
+        .data6_io_num = -1, .data7_io_num = -1
+    };
+
+    spi_device_interface_config_t beallitas = {
+        .spics_io_num = 2,  // nCS - GPIO2
+        .clock_speed_hz = 8000000,  // 8 MHz
+        .mode = 0,
+        .queue_size = 1
+    };
+
+    spi_device_handle_t szenzor;
+    ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &busz, SPI_DMA_DISABLED));
+    ESP_ERROR_CHECK(spi_bus_add_device(SPI2_HOST, &beallitas, &szenzor));
+
+    return szenzor;
+}
+
+// A gyorsulásmérő azonosítása SPI-n keresztül
+static esp_err_t kx134_azonositas(spi_device_handle_t szenzor) {
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+    uint8_t azonosito;
+    esp_err_t hiba = kx134_regiszter_olvasas(szenzor, 0x13, &azonosito);
+    if (hiba != ESP_OK) {
+        return hiba;
+    }
+
+    printf("A gyorsulásmérő válasza: 0x%02X\n", (unsigned)azonosito);
+    if (azonosito != 0x46) {
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    return ESP_OK;
+}
+
+// A mintavételi frekvencia és a FIFO beállítása, majd visszaolvasása
+static esp_err_t kx134_beallitas(spi_device_handle_t szenzor) {
+    const uint8_t mintavetel_regiszter = 0x21;
+    const uint8_t mintavetel_beallitas = 0b00001111;
+    uint8_t mintavetel_visszaolvasott;
+
+    esp_err_t hiba = kx134_regiszter_iras(szenzor, 0x1B, 0b00000000);
+    if (hiba != ESP_OK) {
+        return hiba;
+    }
+
+    hiba = kx134_regiszter_iras(szenzor, mintavetel_regiszter, mintavetel_beallitas);
+    if (hiba != ESP_OK) {
+        return hiba;
+    }
+
+    hiba = kx134_regiszter_olvasas(szenzor, mintavetel_regiszter, &mintavetel_visszaolvasott);
+    if (hiba != ESP_OK) {
+        return hiba;
+    }
+
+    const uint8_t puffer_regiszter = 0x5F;
+    const uint8_t puffer_beallitas = 0b11000000;
+    uint8_t puffer_visszaolvasott;
+
+    hiba = kx134_regiszter_iras(szenzor, puffer_regiszter, puffer_beallitas);
+    if (hiba != ESP_OK) {
+        return hiba;
+    }
+
+    hiba = kx134_regiszter_olvasas(szenzor, puffer_regiszter, &puffer_visszaolvasott);
+    if (hiba != ESP_OK) {
+        return hiba;
+    }
+
+    if (mintavetel_visszaolvasott == mintavetel_beallitas && puffer_visszaolvasott == puffer_beallitas) {
+        puts("A mintavételi beállítás rendben.");
+        return ESP_OK;
+    }
+
+    puts("Eltérő beállítás:");
+    printf("Mintavételi regiszter: várt 0x%02X, visszaolvasva 0x%02X\n", (unsigned)mintavetel_beallitas, (unsigned)mintavetel_visszaolvasott);
+    printf("Pufferregiszter: várt 0x%02X, visszaolvasva 0x%02X\n", (unsigned)puffer_beallitas, (unsigned)puffer_visszaolvasott);
+    return ESP_ERR_INVALID_RESPONSE;
+}
+
+// A gyorsulásmérő beállítása és egy mérési blokk próbaolvasása
+static esp_err_t kx134_mintaveteli_proba(spi_device_handle_t szenzor) {
+    puts("A gyorsulásmérő azonosítva: KX134-1211.");
+
+    uint8_t tesztvalasz;
+    esp_err_t hiba = kx134_regiszter_olvasas(szenzor, 0x12, &tesztvalasz);
+
+    if (hiba != ESP_OK) {
+        return hiba;
+    }
+
+    printf("A gyorsulásmérő tesztválasza: 0x%02X\n", (unsigned)tesztvalasz);
+
+    uint8_t minta[6];
+    hiba = kx134_regiszter_iras(szenzor, 0x1B, 0b11100000);   // A mérés, a nagy teljesítményű üzemmód és a friss adat jelzésének bekapcsolása
+
+    if (hiba == ESP_OK) {
+        hiba = kx134_friss_minta_olvasas(szenzor, minta);
+    }
+
+    if (hiba == ESP_OK) {
+        float x = kx134_gyorsulas_m_s2(minta[1], minta[0]);
+        float y = kx134_gyorsulas_m_s2(minta[3], minta[2]);
+        float z = kx134_gyorsulas_m_s2(minta[5], minta[4]);
+        printf("Szenzorminta: x %.3f [m/s²], y %.3f [m/s²], z %.3f [m/s²]\n", x, y, z);
+
+        static MeresiBlokk szenzorblokk;
+        hiba = kx134_blokk_olvasas(szenzor, &szenzorblokk);
+
+        if (hiba == ESP_OK) {
+            printf("A szenzorblokk elkészült: %u minta\n", szenzorblokk.darab);
+
+            static float szenzor_amplitudok[SPEKTRUMPONTOK];
+            float rms = effektiv_ertek(szenzorblokk.x, MINTAK_SZAMA);
+            float dominans = dominans_frekvencia(szenzorblokk.x, MINTAK_SZAMA, MINTAVETEL_HZ, szenzor_amplitudok);
+
+            printf("Szenzorblokk: X RMS = %.3f m/s²\n", rms);
+
+            if (isnan(dominans)) {
+                puts("Az X tengely FFT-számítása sikertelen.");
+                hiba = ESP_FAIL;
+            } else {
+                printf("Az X tengely domináns frekvenciája: %.0f Hz\n", dominans);
+            }
+
+        } else {
+            printf("A szenzorblokk feltöltésének hibája: %s (%u minta érkezett)\n",
+                esp_err_to_name(hiba), szenzorblokk.darab);
+        }
+
+    } else {
+        printf("A mintavételi próba hibája: %s\n", esp_err_to_name(hiba));
+    }
+
+    esp_err_t leallitas = kx134_regiszter_iras(szenzor, 0x1B, 0b01100000);  // Visszatérés készenléti módba
+    if (leallitas != ESP_OK) {
+        printf("Hiba a készenlétre váltáskor: %s\n", esp_err_to_name(leallitas));
+    }
+
+    if (hiba != ESP_OK) {
+        return hiba;
+    }
+    return leallitas;
+}
+
+void app_main(void) {
     static Spektrum eredmeny;
 
     esp_err_t hiba;
@@ -606,17 +666,36 @@ void app_main(void)
     }
     printf("Próbablokk darabszáma: %u\n", probablokk.darab);
     if (probablokk.darab == MINTAK_SZAMA) {
-    float rms = effektiv_ertek(probablokk.x, MINTAK_SZAMA);
-    float dominans = dominans_frekvencia(probablokk.x, MINTAK_SZAMA, MINTAVETEL_HZ, eredmeny.amplitudok);
-    printf("Próbablokk: X RMS = %.3f m/s², domináns frekvencia = %.0f Hz\n", rms, dominans);
-}
+        float rms = effektiv_ertek(probablokk.x, MINTAK_SZAMA);
+        float dominans = dominans_frekvencia(probablokk.x, MINTAK_SZAMA, MINTAVETEL_HZ, eredmeny.amplitudok);
+        printf("Próbablokk: X RMS = %.3f m/s², domináns frekvencia = %.0f Hz\n", rms, dominans);
+    }
 
-    kx134_azonositas();
+    spi_device_handle_t szenzor = kx134_spi_inditasa();
+    esp_err_t szenzor_hiba = kx134_azonositas(szenzor);
+
+    if (szenzor_hiba == ESP_OK) {
+        szenzor_hiba = kx134_beallitas(szenzor);
+    }
+
+    if (szenzor_hiba != ESP_OK) {
+        printf("A KX134-1211 előkészítésének hibája: %s\n", esp_err_to_name(szenzor_hiba));
+    }
+
     wifi_inditasa();
 
     for (;;) {
         xEventGroupWaitBits(meres_jelek, MERES_KERVE, pdFALSE, pdTRUE, portMAX_DELAY);
 
+        if (szenzor_hiba == ESP_OK) {
+            esp_err_t proba_hiba = kx134_mintaveteli_proba(szenzor);
+            
+        if (proba_hiba != ESP_OK) {
+            printf("A KX134-1211 előkészítésének hibája: %s\n", esp_err_to_name(szenzor_hiba));
+        }
+        }
+
+        puts("A grafikon adatforrása: tesztjel.");
         TickType_t elozo_ebredes = xTaskGetTickCount();
         unsigned varakozas_nelkul = 0;
         unsigned referencia_db = 0;
