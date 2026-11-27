@@ -4,9 +4,11 @@ from datetime import datetime
 import matplotlib.pyplot as plt
 import socket
 import csv
+import struct
 
 frekvenciak = [i * 100 for i in range(129)]
-
+pontok_szama = len(frekvenciak)
+spektrum_formatum = struct.Struct(f"<{3 * pontok_szama}f")
 allapot_nevek = {"G": "Referenciagyűjtés", "R": "Referenciasávban", "E": "Eltérés"}
 
 abra, tengelyek = plt.subplots(
@@ -29,6 +31,7 @@ tengelyek[2].set_xlabel("Frekvencia [Hz]")
 abra.suptitle("A gyorsulás amplitúdóspektruma")
 allapotsor = tengelyek[0].set_title("Várakozás az első blokkra", loc="left", fontsize=10)
 aktualis_blokk = None
+elozo_teljes_blokk = None
 amplitudok = []
 
 with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
@@ -47,7 +50,7 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
     utvonal = mappa / fajlnev
 
     with (
-        kapcsolat.makefile("r", encoding="utf-8") as sorok,
+        kapcsolat.makefile("rb") as sorok,
         utvonal.open("x", encoding="utf-8", newline="") as fajl,
     ):
         csv_iro = csv.writer(fajl, delimiter=";")
@@ -66,7 +69,7 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
             if not plt.fignum_exists(abra.number):
                 break
 
-            mezok = sor.strip().split(",")
+            mezok = sor.decode("ascii").strip().split(",")
             if len(mezok) == 3 and mezok[0] == "ALLAPOT":
                 if int(mezok[1]) == aktualis_blokk:
                     allapot = allapot_nevek.get(mezok[2], "Ismeretlen")
@@ -81,20 +84,23 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
                 amplitudok_z = []
                 allapot = "Nincs állapotadat"
 
-            elif mezok[0] == "PONT" and len(mezok) == 6:
-                if int(mezok[1]) != aktualis_blokk:
-                    continue
+            elif mezok[0] == "SPEKTRUM":
+                adat = sorok.read(spektrum_formatum.size)
+                if len(adat) != spektrum_formatum.size:
+                    print("A kapcsolat egy spektrum átvitele közben lezárult.")
+                    break
 
-                index = int(mezok[2])
-                if index != len(amplitudok_x):
-                    aktualis_blokk = None
-                    continue
-
-                amplitudok_x.append(float(mezok[3]))
-                amplitudok_y.append(float(mezok[4]))
-                amplitudok_z.append(float(mezok[5]))
+                ertekek = spektrum_formatum.unpack(adat)
+                amplitudok_x = ertekek[:pontok_szama]
+                amplitudok_y = ertekek[pontok_szama:2 * pontok_szama]
+                amplitudok_z = ertekek[2 * pontok_szama:]
 
                 if len(amplitudok_x) == len(frekvenciak):
+                    if elozo_teljes_blokk is not None:
+                        if aktualis_blokk != elozo_teljes_blokk + 10:
+                            print(f"Ugrás a teljes blokkok között: "f"{elozo_teljes_blokk} → {aktualis_blokk}")
+
+                    elozo_teljes_blokk = aktualis_blokk
                     harom_tengely = [amplitudok_x, amplitudok_y, amplitudok_z]
                     legnagyobb = max(max(amplitudok) for amplitudok in harom_tengely)
                     felso_hatar = max(0.1, legnagyobb * 1.1)

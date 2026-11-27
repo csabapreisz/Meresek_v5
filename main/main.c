@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <errno.h>
 #include <stdint.h>
+#include <string.h>
 #include "esp_timer.h"
 #include "freertos/queue.h"
 #include "esp_event.h"
@@ -317,35 +318,41 @@ static bool tcp_kuldes(int kapcsolat, const char *sor, size_t hossz) {
 // A spektrumadatok küldése
 static bool spektrum_kuldese(int kapcsolat) {
     static Spektrum adat;
-    char sor[128];
+    static char szoveg[8192];
 
     if (xQueueReceive(spektrum_sor, &adat, pdMS_TO_TICKS(100)) != pdTRUE) {
         return (xEventGroupGetBits(meres_jelek) & MERES_LEALLT) == 0;
     }
 
-    int hossz = snprintf(sor, sizeof(sor), "BLOKK,%u,%.4f,%.1f\nALLAPOT,%u,%c\n", adat.blokk, adat.rms_x, adat.dominans_x_hz, adat.blokk, adat.allapot);
+    int64_t formazas_kezdete_us = esp_timer_get_time();
+    int hossz = snprintf(szoveg, sizeof(szoveg), "BLOKK,%u,%.4f,%.1f\nALLAPOT,%u,%c\nSPEKTRUM\n", adat.blokk, adat.rms_x, adat.dominans_x_hz, adat.blokk, adat.allapot);
 
-    if (hossz < 0 || (size_t)hossz >= sizeof(sor)) {
-        puts("Hiba a blokk fejlécének összeállításakor.");
+    size_t tengely_meret = sizeof(adat.amplitudok_x);
+    if (hossz < 0 || (size_t)hossz + 3 * tengely_meret > sizeof(szoveg)) {
+        puts("A spektrum nem fér el a küldőpufferben.");
         return false;
     }
-    if (!tcp_kuldes(kapcsolat, sor, (size_t)hossz)) {
-        return false;
+
+    size_t foglalt = (size_t)hossz;
+    const float *tengelyek[] = {
+        adat.amplitudok_x, adat.amplitudok_y, adat.amplitudok_z
+    };
+
+    for (int i = 0; i < 3; i++) {
+        memcpy(szoveg + foglalt, tengelyek[i], tengely_meret);
+        foglalt += tengely_meret;
+    }
+    int64_t kuldes_kezdete_us = esp_timer_get_time();
+    bool siker = tcp_kuldes(kapcsolat, szoveg, foglalt);
+    int64_t kuldes_vege_us = esp_timer_get_time();
+
+    static unsigned kiirasok = 0;
+    if (siker && kiirasok < 5) {
+        printf("Blokk %u | formázás: %lld ms | TCP-küldés: %lld ms\n", adat.blokk, (long long)((kuldes_kezdete_us - formazas_kezdete_us) / 1000), (long long)((kuldes_vege_us - kuldes_kezdete_us) / 1000));
+        kiirasok++;
     }
 
-    for (int i = 0; i < SPEKTRUMPONTOK; i++) {
-        hossz = snprintf(sor, sizeof(sor), "PONT,%u,%d,%.4f,%.4f,%.4f\n", adat.blokk, i, adat.amplitudok_x[i], adat.amplitudok_y[i], adat.amplitudok_z[i]);
-
-        if (hossz < 0 || (size_t)hossz >= sizeof(sor)) {
-            printf("Hiba a %d. spektrumpont formázásakor.\n", i);
-            return false;
-        }
-
-        if (!tcp_kuldes(kapcsolat, sor, (size_t)hossz)) {
-            return false;
-        }
-    }
-    return true;
+    return siker;
 }
 
 // TCP-kapcsolat létrehozása és a Python klienssel való kommunikáció
