@@ -24,15 +24,21 @@
 #define SPEKTRUMPONTOK (MINTAK_SZAMA / 2 + 1)
 #define REFERENCIA_BLOKKOK 50U
 #define RMS_ELTERES_HATAR  0.10f  // m/s², a tesztjelhez
-
-
+#define MERES_KERVE  (1U << 0)
+#define MERES_LEALLT (1U << 1)
+#define BLOKKATADAS_LEALLT (1U << 2)
 
 typedef struct {
     unsigned blokk;
-    float rms;
-    float dominans_hz;
+    float rms_x;
+    float dominans_x_hz;
+    float dominans_y_hz;
+    float dominans_z_hz;
     char allapot;  // G = referenciagyűjtés, R = referenciasávban, E = eltérés
-    float amplitudok[SPEKTRUMPONTOK];
+    float amplitudok_x[SPEKTRUMPONTOK];
+    float amplitudok_y[SPEKTRUMPONTOK];
+    float amplitudok_z[SPEKTRUMPONTOK];
+
 } Spektrum;
 
 typedef struct {
@@ -42,11 +48,13 @@ typedef struct {
     unsigned darab;
 } MeresiBlokk;
 
+typedef struct {
+    spi_device_handle_t szenzor;
+    const MeresiBlokk *probablokkok;
+} BlokkForras;
+
 static QueueHandle_t spektrum_sor;
-
-#define MERES_KERVE  (1U << 0)
-#define MERES_LEALLT (1U << 1)
-
+static QueueHandle_t blokk_sor;
 static EventGroupHandle_t meres_jelek;
 
 static void tesztjel_keszites(float ertekek[], int meret, float frekvencia_hz, float amplitudo2){
@@ -311,11 +319,11 @@ static bool spektrum_kuldese(int kapcsolat) {
     static Spektrum adat;
     char sor[128];
 
-    if (xQueueReceive(spektrum_sor, &adat, portMAX_DELAY) != pdTRUE) {
-        return false;
+    if (xQueueReceive(spektrum_sor, &adat, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return (xEventGroupGetBits(meres_jelek) & MERES_LEALLT) == 0;
     }
 
-    int hossz = snprintf(sor, sizeof(sor), "BLOKK,%u,%.4f,%.1f\nALLAPOT,%u,%c\n", adat.blokk, adat.rms, adat.dominans_hz, adat.blokk, adat.allapot);
+    int hossz = snprintf(sor, sizeof(sor), "BLOKK,%u,%.4f,%.1f\nALLAPOT,%u,%c\n", adat.blokk, adat.rms_x, adat.dominans_x_hz, adat.blokk, adat.allapot);
 
     if (hossz < 0 || (size_t)hossz >= sizeof(sor)) {
         puts("Hiba a blokk fejlécének összeállításakor.");
@@ -326,7 +334,7 @@ static bool spektrum_kuldese(int kapcsolat) {
     }
 
     for (int i = 0; i < SPEKTRUMPONTOK; i++) {
-        hossz = snprintf(sor, sizeof(sor), "PONT,%u,%d,%.4f\n", adat.blokk, i, adat.amplitudok[i]);
+        hossz = snprintf(sor, sizeof(sor), "PONT,%u,%d,%.4f,%.4f,%.4f\n", adat.blokk, i, adat.amplitudok_x[i], adat.amplitudok_y[i], adat.amplitudok_z[i]);
 
         if (hossz < 0 || (size_t)hossz >= sizeof(sor)) {
             printf("Hiba a %d. spektrumpont formázásakor.\n", i);
@@ -549,10 +557,50 @@ static esp_err_t kx134_beallitas(spi_device_handle_t szenzor) {
     return ESP_ERR_INVALID_RESPONSE;
 }
 
-// A gyorsulásmérő beállítása és egy mérési blokk próbaolvasása
-static esp_err_t kx134_mintaveteli_proba(spi_device_handle_t szenzor) {
-    puts("A gyorsulásmérő azonosítva: KX134-1211.");
+// A mérési blokkok X tengelyhez tartozó gyorsulásmintáinak kiértékelése
+static esp_err_t blokkok_kiertekelese(const MeresiBlokk blokkok[], unsigned darab) {
+    static float amplitudok[SPEKTRUMPONTOK];
 
+    for (unsigned i = 0; i < darab; i++) {
+        if (blokkok[i].darab != MINTAK_SZAMA) {
+            printf("%u. blokk: %u minta érkezett, %u szükséges.\n",
+                   i + 1, blokkok[i].darab, (unsigned)MINTAK_SZAMA);
+            return ESP_ERR_INVALID_SIZE;
+        }
+
+        float rms = effektiv_ertek(blokkok[i].x, MINTAK_SZAMA);
+        float dominans = dominans_frekvencia(blokkok[i].x, MINTAK_SZAMA,
+                                             MINTAVETEL_HZ, amplitudok);
+        if (isnan(dominans)) {
+            printf("A(z) %u. blokk FFT-számítása sikertelen.\n", i + 1);
+            return ESP_FAIL;
+        }
+
+        printf("%u. blokk: X RMS = %.3f m/s², domináns frekvencia = %.0f Hz\n",
+               i + 1, rms, dominans);
+    }
+
+    return ESP_OK;
+}
+
+// A mintapuffer ürítése és a gyorsulásmérő mérésének elindítása
+static esp_err_t kx134_meres_inditasa(spi_device_handle_t szenzor) {
+    esp_err_t hiba = kx134_regiszter_iras(szenzor, 0x62, 0b00000000);   // A puffer ürítése
+    if (hiba != ESP_OK) {
+        return hiba;
+    }
+
+    return kx134_regiszter_iras(szenzor, 0x1B, 0b11100000); // A mérés, a nagy teljesítményű üzemmód és a friss adat jelzésének bekapcsolása
+}
+
+// A gyorsulásmérő mérésének leállítása
+static esp_err_t kx134_meres_leallitasa(spi_device_handle_t szenzor) {
+    return kx134_regiszter_iras(szenzor, 0x1B, 0b01100000);  // Visszatérés készenléti módba
+}
+
+// A gyorsulásmérő beállítása és egy mérési blokk próbaolvasása
+static esp_err_t kx134_mintaveteli_proba(spi_device_handle_t szenzor, MeresiBlokk *blokk) {
+    puts("A gyorsulásmérő azonosítva: KX134-1211.");
     uint8_t tesztvalasz;
     esp_err_t hiba = kx134_regiszter_olvasas(szenzor, 0x12, &tesztvalasz);
 
@@ -563,10 +611,23 @@ static esp_err_t kx134_mintaveteli_proba(spi_device_handle_t szenzor) {
     printf("A gyorsulásmérő tesztválasza: 0x%02X\n", (unsigned)tesztvalasz);
 
     uint8_t minta[6];
-    hiba = kx134_regiszter_iras(szenzor, 0x1B, 0b11100000);   // A mérés, a nagy teljesítményű üzemmód és a friss adat jelzésének bekapcsolása
+    hiba = kx134_meres_inditasa(szenzor);
+
+    for (unsigned i = 0; i < 2 && hiba == ESP_OK; i++) {
+        hiba = kx134_blokk_olvasas(szenzor, &blokk[i]);
+
+        if (hiba != ESP_OK) {
+            printf("A(z) %u. blokk olvasási hibája %u minta után: %s\n",
+                i + 1, blokk[i].darab, esp_err_to_name(hiba));
+        }
+    }
 
     if (hiba == ESP_OK) {
         hiba = kx134_friss_minta_olvasas(szenzor, minta);
+    }
+
+    if (hiba == ESP_OK) {
+        hiba = blokkok_kiertekelese(blokk, 2);
     }
 
     if (hiba == ESP_OK) {
@@ -574,36 +635,11 @@ static esp_err_t kx134_mintaveteli_proba(spi_device_handle_t szenzor) {
         float y = kx134_gyorsulas_m_s2(minta[3], minta[2]);
         float z = kx134_gyorsulas_m_s2(minta[5], minta[4]);
         printf("Szenzorminta: x %.3f [m/s²], y %.3f [m/s²], z %.3f [m/s²]\n", x, y, z);
-
-        static MeresiBlokk szenzorblokk;
-        hiba = kx134_blokk_olvasas(szenzor, &szenzorblokk);
-
-        if (hiba == ESP_OK) {
-            printf("A szenzorblokk elkészült: %u minta\n", szenzorblokk.darab);
-
-            static float szenzor_amplitudok[SPEKTRUMPONTOK];
-            float rms = effektiv_ertek(szenzorblokk.x, MINTAK_SZAMA);
-            float dominans = dominans_frekvencia(szenzorblokk.x, MINTAK_SZAMA, MINTAVETEL_HZ, szenzor_amplitudok);
-
-            printf("Szenzorblokk: X RMS = %.3f m/s²\n", rms);
-
-            if (isnan(dominans)) {
-                puts("Az X tengely FFT-számítása sikertelen.");
-                hiba = ESP_FAIL;
-            } else {
-                printf("Az X tengely domináns frekvenciája: %.0f Hz\n", dominans);
-            }
-
-        } else {
-            printf("A szenzorblokk feltöltésének hibája: %s (%u minta érkezett)\n",
-                esp_err_to_name(hiba), szenzorblokk.darab);
-        }
-
     } else {
         printf("A mintavételi próba hibája: %s\n", esp_err_to_name(hiba));
     }
 
-    esp_err_t leallitas = kx134_regiszter_iras(szenzor, 0x1B, 0b01100000);  // Visszatérés készenléti módba
+    esp_err_t leallitas = kx134_meres_leallitasa(szenzor);
     if (leallitas != ESP_OK) {
         printf("Hiba a készenlétre váltáskor: %s\n", esp_err_to_name(leallitas));
     }
@@ -614,8 +650,45 @@ static esp_err_t kx134_mintaveteli_proba(spi_device_handle_t szenzor) {
     return leallitas;
 }
 
+// A mérési blokkok folyamatos beolvasása és átadása a feldolgozó feladatnak
+static void blokkok_atadasa(void *argumentum)
+{
+    const BlokkForras *forras = argumentum;
+    static MeresiBlokk uj_blokk;
+    TickType_t elozo_ebredes = xTaskGetTickCount();
+
+    for (unsigned i = 0; xEventGroupGetBits(meres_jelek) & MERES_KERVE; i++) {
+        const MeresiBlokk *atadando;
+
+        if (forras->szenzor != NULL) {
+            esp_err_t hiba = kx134_blokk_olvasas(forras->szenzor, &uj_blokk);
+            if (hiba != ESP_OK) {
+                printf("A %u. blokk olvasási hibája: %s\n", i, esp_err_to_name(hiba));
+                break;
+            }
+            atadando = &uj_blokk;
+        } else {
+            unsigned index = (i / 100) % 2;
+            atadando = &forras->probablokkok[index];
+        }
+
+        if (xQueueSend(blokk_sor, atadando, 0) != pdTRUE) {
+            printf("A blokkátadás leállt: a feldolgozó lemaradt a %u. blokknál.\n", i);
+            break;
+        }
+
+        if (forras->szenzor == NULL) {
+            xTaskDelayUntil(&elozo_ebredes, pdMS_TO_TICKS(10));
+        }
+    }
+
+    xEventGroupSetBits(meres_jelek, BLOKKATADAS_LEALLT);
+    vTaskDelete(NULL);
+}
+
 void app_main(void) {
     static Spektrum eredmeny;
+    static MeresiBlokk szenzorblokkok[2];
 
     esp_err_t hiba;
     hiba = dsps_fft2r_init_fc32(NULL, CONFIG_DSP_MAX_FFT_SIZE);  // Az FFT inicializálása
@@ -624,6 +697,22 @@ void app_main(void) {
         return;
     }
 
+    static MeresiBlokk probablokkok[2];
+    tesztjel_keszites(probablokkok[0].x, MINTAK_SZAMA, 400.0f, 0.0f);
+    for (int i = 0; i < 2; i++) {
+        tesztjel_keszites(probablokkok[i].y, MINTAK_SZAMA, 600.0f, 0.0f);
+        tesztjel_keszites(probablokkok[i].z, MINTAK_SZAMA, 1000.0f, 1.0f);
+    }
+    tesztjel_keszites(probablokkok[1].x, MINTAK_SZAMA, 800.0f, 1.0f);
+    probablokkok[0].darab = probablokkok[1].darab = MINTAK_SZAMA;
+
+    blokk_sor = xQueueCreate(8, sizeof(MeresiBlokk));
+    if (blokk_sor == NULL) {
+        puts("Nem sikerült létrehozni a mérési blokkok üzenetsorát.");
+        return;
+    }
+
+    static MeresiBlokk fogadott_blokk;
     static float jel_400[MINTAK_SZAMA];
     static float jel_400_1200[MINTAK_SZAMA];
 
@@ -653,7 +742,6 @@ void app_main(void) {
     float proba_z = kx134_gyorsulas_m_s2(proba[5], proba[4]);
 
     printf("A gyorsulások: x %.3f m/s², y %.3f m/s², z %.3f m/s²\n", proba_x, proba_y, proba_z);
-
     printf("Pufferpróba: %u teljes minta\n", kx134_puffer_mintak_szama(0b00000001, 0b00000010));
 
     static MeresiBlokk probablokk;
@@ -664,10 +752,12 @@ void app_main(void) {
         probaminta[1] = x_felso[i % 4];
         minta_hozzaadasa(&probablokk, probaminta);
     }
+
     printf("Próbablokk darabszáma: %u\n", probablokk.darab);
+
     if (probablokk.darab == MINTAK_SZAMA) {
         float rms = effektiv_ertek(probablokk.x, MINTAK_SZAMA);
-        float dominans = dominans_frekvencia(probablokk.x, MINTAK_SZAMA, MINTAVETEL_HZ, eredmeny.amplitudok);
+        float dominans = dominans_frekvencia(probablokk.x, MINTAK_SZAMA, MINTAVETEL_HZ, eredmeny.amplitudok_x);
         printf("Próbablokk: X RMS = %.3f m/s², domináns frekvencia = %.0f Hz\n", rms, dominans);
     }
 
@@ -681,51 +771,87 @@ void app_main(void) {
     if (szenzor_hiba != ESP_OK) {
         printf("A KX134-1211 előkészítésének hibája: %s\n", esp_err_to_name(szenzor_hiba));
     }
+     
+    if (szenzor_hiba == ESP_OK) {
+        esp_err_t proba_hiba = kx134_mintaveteli_proba(szenzor, szenzorblokkok);
+        if (proba_hiba != ESP_OK) {
+            printf("A KX134-1211 előkészítésének hibája: %s\n", esp_err_to_name(proba_hiba));
+        } else {
+            printf("A szenzorblokk elkészült: %u minta, %u minta\n", szenzorblokkok[0].darab, szenzorblokkok[1].darab);
+        }        
+    }
 
     wifi_inditasa();
 
     for (;;) {
         xEventGroupWaitBits(meres_jelek, MERES_KERVE, pdFALSE, pdTRUE, portMAX_DELAY);
 
-        if (szenzor_hiba == ESP_OK) {
-            esp_err_t proba_hiba = kx134_mintaveteli_proba(szenzor);
-            
-        if (proba_hiba != ESP_OK) {
-            printf("A KX134-1211 előkészítésének hibája: %s\n", esp_err_to_name(szenzor_hiba));
-        }
+        bool szenzoros_meres = (szenzor_hiba == ESP_OK);
+        esp_err_t meresi_hiba = ESP_OK;
+
+        if (szenzoros_meres) {
+            meresi_hiba = kx134_meres_inditasa(szenzor);
+            if (meresi_hiba == ESP_OK) {
+                puts("A grafikon adatforrása: KX134, X tengely.");
+            }
+        } else {
+            puts("A grafikon adatforrása: tesztjel.");
         }
 
-        puts("A grafikon adatforrása: tesztjel.");
-        TickType_t elozo_ebredes = xTaskGetTickCount();
-        unsigned varakozas_nelkul = 0;
+        BlokkForras forras = {
+            .szenzor = szenzoros_meres ? szenzor : NULL,
+            .probablokkok = probablokkok
+        };
+
+        bool atadas_elindult = false;
+        xQueueReset(blokk_sor);
+
+        if (meresi_hiba == ESP_OK) {
+            atadas_elindult = xTaskCreate(blokkok_atadasa, "blokk_atadas", 4096, &forras, tskIDLE_PRIORITY + 1, NULL) == pdPASS;
+            if (!atadas_elindult) {
+                meresi_hiba = ESP_ERR_NO_MEM;
+            }
+        }
+
         unsigned referencia_db = 0;
         float referencia_osszeg = 0.0f;
         bool elozo_elteres = false;
         int64_t max_feldolgozasi_ido_us = 0;
 
-        for (unsigned blokk = 0; ; blokk++) {
+        for (unsigned blokk = 0; meresi_hiba == ESP_OK; blokk++) {
             if ((xEventGroupGetBits(meres_jelek) & MERES_KERVE) == 0) {
                 break;
             }
 
-            const float *ertekek = jel_400;
-            if (blokk % 200 >= 100) {
-                ertekek = jel_400_1200;
+            if (xQueueReceive(blokk_sor, &fogadott_blokk, pdMS_TO_TICKS(250)) != pdTRUE) {
+                meresi_hiba = ESP_ERR_TIMEOUT;
+                break;
             }
-                
+          
             int64_t start_us = esp_timer_get_time();
-            float rms = effektiv_ertek(ertekek, MINTAK_SZAMA);
-            float dominans = dominans_frekvencia(ertekek, MINTAK_SZAMA, MINTAVETEL_HZ, eredmeny.amplitudok);
+            float rms_x = effektiv_ertek(fogadott_blokk.x, fogadott_blokk.darab);
+            float rms_y = effektiv_ertek(fogadott_blokk.y, fogadott_blokk.darab);
+            float rms_z = effektiv_ertek(fogadott_blokk.z, fogadott_blokk.darab);
+            bool spektrum_kell = (blokk % 10 == 0);
+
+            if (spektrum_kell) {
+                eredmeny.dominans_x_hz = dominans_frekvencia(fogadott_blokk.x, fogadott_blokk.darab, MINTAVETEL_HZ, eredmeny.amplitudok_x);
+
+                eredmeny.dominans_y_hz = dominans_frekvencia(fogadott_blokk.y, fogadott_blokk.darab, MINTAVETEL_HZ, eredmeny.amplitudok_y);
+
+                eredmeny.dominans_z_hz = dominans_frekvencia(fogadott_blokk.z, fogadott_blokk.darab, MINTAVETEL_HZ, eredmeny.amplitudok_z);
+            }
+
             bool most_elter = elozo_elteres;
 
-            if (isfinite(rms) && isfinite(dominans)) {
+            if (isfinite(rms_x)) {
                 if (referencia_db < REFERENCIA_BLOKKOK) {
-                    referencia_osszeg += rms;
+                    referencia_osszeg += rms_x;
                     referencia_db++;
                     eredmeny.allapot = 'G';
                 } else {
                     float referencia_rms = referencia_osszeg / (float)referencia_db;
-                    float kulonbseg = fabsf(rms - referencia_rms);
+                    float kulonbseg = fabsf(rms_x - referencia_rms);
                     if (kulonbseg > RMS_ELTERES_HATAR) {
                         most_elter = true;
                     } else {
@@ -745,33 +871,46 @@ void app_main(void) {
 
             if (most_elter != elozo_elteres) {
                 if (most_elter) {
-                    printf("%u. blokk: eltérés a referenciától, RMS = %.4f m/s²\n", blokk, rms);
+                    printf("%u. blokk: eltérés a referenciától, RMS = %.4f m/s²\n", blokk, rms_x);
                 } else {
-                    printf("%u. blokk: visszatérés a referenciasávba, RMS = %.4f m/s²\n", blokk, rms);
+                    printf("%u. blokk: visszatérés a referenciasávba, RMS = %.4f m/s²\n", blokk, rms_x);
                 }
                 elozo_elteres = most_elter;
             }
 
-            if (!isfinite(rms) || !isfinite(dominans)) {
-                printf("FFT-hiba a %u. blokkban.\n", blokk);
-            } else if (blokk % 100 == 0) {
-                eredmeny.blokk = blokk;
-                eredmeny.rms = rms;
-                eredmeny.dominans_hz = dominans;
-                xQueueOverwrite(spektrum_sor, &eredmeny);
-            }
-
-            if (xTaskDelayUntil(&elozo_ebredes, pdMS_TO_TICKS(10)) == pdFALSE) {
-                varakozas_nelkul++;
+            if (spektrum_kell) {
+                if (isfinite(rms_x) && isfinite(rms_y) && isfinite(rms_z) && isfinite(eredmeny.dominans_x_hz) && isfinite(eredmeny.dominans_y_hz) && isfinite(eredmeny.dominans_z_hz)) {
+                    eredmeny.blokk = blokk;
+                    eredmeny.rms_x = rms_x;
+                    xQueueOverwrite(spektrum_sor, &eredmeny);
+                } else {
+                    printf("Kiértékelési hiba a %u. blokkban.\n", blokk);
+                }
             }
 
             if (blokk % 100 == 99) {
-                printf("Max. RMS+FFT idő: %lld us, várakozás nélkül: %u/100\n", (long long)max_feldolgozasi_ido_us, varakozas_nelkul);
-
+                printf("Max. RMS+FFT idő: %lld us\n", (long long)max_feldolgozasi_ido_us);
                 max_feldolgozasi_ido_us = 0;
-                varakozas_nelkul = 0;
             }   
         }
+        xEventGroupClearBits(meres_jelek, MERES_KERVE);
+
+        if (atadas_elindult) {
+            xEventGroupWaitBits(meres_jelek, BLOKKATADAS_LEALLT, pdTRUE, pdTRUE, portMAX_DELAY);
+        }
+
+        if (szenzoros_meres) {
+            esp_err_t leallitas = kx134_meres_leallitasa(szenzor);
+            if (leallitas != ESP_OK) {
+                printf("A szenzor leállításának hibája: %s\n", esp_err_to_name(leallitas));
+            }
+        }
+
+        if (meresi_hiba != ESP_OK) {
+            printf("A szenzoros mérés megszakadt: %s\n", esp_err_to_name(meresi_hiba));
+            xEventGroupClearBits(meres_jelek, MERES_KERVE);
+        }
+
         xQueueReset(spektrum_sor);
         puts("A mérési feladat leállt.");
         xEventGroupSetBits(meres_jelek, MERES_LEALLT);

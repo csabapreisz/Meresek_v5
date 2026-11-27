@@ -2,8 +2,6 @@ from pathlib import Path
 from datetime import datetime
 
 import matplotlib.pyplot as plt
-import numpy as np
-import serial
 import socket
 import csv
 
@@ -11,32 +9,31 @@ frekvenciak = [i * 100 for i in range(129)]
 
 allapot_nevek = {"G": "Referenciagyűjtés", "R": "Referenciasávban", "E": "Eltérés"}
 
-abra, tengely = plt.subplots(
-    num="Spektrum",
-    figsize=(10, 5),
+abra, tengelyek = plt.subplots(
+    3, 1, sharex=True, 
+    num="Spektrum", 
+    figsize=(10, 7), 
     layout="constrained"
 )
 
-vonalak = tengely.vlines(frekvenciak, ymin=0, ymax=0, colors="tab:blue", linewidths=1.7)
+vonalak = []
+for tengely, nev, szin in zip(tengelyek, ["X", "Y", "Z"], ["tab:blue", "tab:orange", "tab:green"]):
+    vonalak.append(tengely.vlines(frekvenciak, 0, 0, colors=szin, linewidths=1.7))
+    tengely.set_ylabel(f"{nev} [m/s²]")
+    tengely.set_ylim(0, 2.5)
+    tengely.set_axisbelow(True)
+    tengely.grid(True, color="0.85", linewidth=0.7)
 
-tengely.set_xlim(0, frekvenciak[-1])
-tengely.set_ylim(0, 2.5)
-tengely.set_xlabel("Frekvencia [Hz]")
-tengely.set_ylabel("Gyorsulásamplitúdó [m/s²]")
-
-tengely.set_axisbelow(True)
-tengely.grid(axis="y", color="0.85", linewidth=0.7)
-
-abra.suptitle("A gyorsulás amplitúdóspektruma", fontsize=15, fontweight="bold")
-allapotsor = tengely.set_title("Várakozás az első blokkra", loc="left", fontsize=10)
-
+tengelyek[2].set_xlim(0, frekvenciak[-1])
+tengelyek[2].set_xlabel("Frekvencia [Hz]")
+abra.suptitle("A gyorsulás amplitúdóspektruma")
+allapotsor = tengelyek[0].set_title("Várakozás az első blokkra", loc="left", fontsize=10)
 aktualis_blokk = None
 amplitudok = []
 
 with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
     input("Kapcsolódva, a spektrumküldés indításához nyomj Entert.")
 
-    kapcsolat.sendall(b"I") # Indítási parancs küldése a szervernek
     def leallitas_kerese(esemeny):
         if esemeny.key == "escape":
             abra.canvas.mpl_disconnect(billentyu_azonosito)
@@ -55,14 +52,15 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
     ):
         csv_iro = csv.writer(fajl, delimiter=";")
 
-        fejlec = ["blokk", "blokkkezdet_s", "rms_m_s2", "dominans_hz"]
-        for frekvencia in frekvenciak:
-            fejlec.append(f"amplitudo_{frekvencia}Hz_m_s2")
+        fejlec = ["blokk", "blokkkezdet_s", "rms_x_m_s2", "dominans_x_hz"]
+        for nev in ["x", "y", "z"]:
+            for frekvencia in frekvenciak:
+                fejlec.append(f"amplitudo_{nev}_{frekvencia}Hz_m_s2")
         fejlec.append("allapot")
         csv_iro.writerow(fejlec)
 
         print(f"A mérés fájlja: {utvonal}")
-        kapcsolat.sendall(b"I")
+        kapcsolat.sendall(b"I") # Indítási parancs küldése a szervernek
         plt.show(block=False)
         for sor in sorok:
             if not plt.fignum_exists(abra.number):
@@ -73,35 +71,42 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
                 if int(mezok[1]) == aktualis_blokk:
                     allapot = allapot_nevek.get(mezok[2], "Ismeretlen")
                 continue
-            if len(mezok) != 4:
-                continue
 
             if mezok[0] == "BLOKK":
                 aktualis_blokk = int(mezok[1])
                 rms = float(mezok[2])
                 dominans_hz = float(mezok[3])
-                amplitudok = []
+                amplitudok_x = []
+                amplitudok_y = []
+                amplitudok_z = []
                 allapot = "Nincs állapotadat"
 
-            elif mezok[0] == "PONT" and int(mezok[1]) == aktualis_blokk:
+            elif mezok[0] == "PONT" and len(mezok) == 6:
+                if int(mezok[1]) != aktualis_blokk:
+                    continue
+
                 index = int(mezok[2])
-                if index != len(amplitudok):
+                if index != len(amplitudok_x):
                     aktualis_blokk = None
                     continue
 
-                amplitudok.append(float(mezok[3]))
+                amplitudok_x.append(float(mezok[3]))
+                amplitudok_y.append(float(mezok[4]))
+                amplitudok_z.append(float(mezok[5]))
 
-                if len(amplitudok) == 129:
-                    blokkkezdet_s = aktualis_blokk * 256 / 25_600
-                    meresi_sor = [aktualis_blokk, blokkkezdet_s, rms, dominans_hz] + amplitudok
-                    meresi_sor.append(allapot)
-                    csv_iro.writerow(meresi_sor)
-                    fajl.flush()
-                    szakaszok = []
-                    for frekvencia, amplitudo in zip(frekvenciak, amplitudok):
-                        szakaszok.append([(frekvencia, 0), (frekvencia, amplitudo)])
-                    vonalak.set_segments(szakaszok)
-                    allapotsor.set_text(f"{aktualis_blokk}. blokk    |    RMS: {rms:.3f} m/s²    |    "f"Domináns frekvencia: {dominans_hz:.0f} Hz    |    Állapot: {allapot}")
+                if len(amplitudok_x) == len(frekvenciak):
+                    harom_tengely = [amplitudok_x, amplitudok_y, amplitudok_z]
+                    legnagyobb = max(max(amplitudok) for amplitudok in harom_tengely)
+                    felso_hatar = max(0.1, legnagyobb * 1.1)
+
+                    for tengely, vonal, amplitudok in zip(tengelyek, vonalak, harom_tengely):
+                        szakaszok = []
+                        for frekvencia, amplitudo in zip(frekvenciak, amplitudok):
+                            szakaszok.append([(frekvencia, 0), (frekvencia, amplitudo)])
+                        vonal.set_segments(szakaszok)
+                        tengely.set_ylim(0, felso_hatar)
+
+                    allapotsor.set_text(f"{aktualis_blokk}. mérési blokk | {allapot}")
                     abra.canvas.draw_idle()
                     plt.pause(0.02)
 
