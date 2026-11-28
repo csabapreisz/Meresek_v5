@@ -83,7 +83,6 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
             if len(mezok) == 3 and mezok[0] == "ALLAPOT":
                 if int(mezok[1]) == aktualis_blokk:
                     allapot = allapot_nevek.get(mezok[2], "Ismeretlen")
-                    print(f"{aktualis_blokk}. blokk | ESP-kód: {mezok[2]} | CSV-be kerül: {allapot}")
                 continue
 
             if mezok[0] == "BLOKK":
