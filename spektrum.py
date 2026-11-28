@@ -77,8 +77,8 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
 
             if mezok[0] == "BLOKK":
                 aktualis_blokk = int(mezok[1])
-                rms = float(mezok[2])
-                dominans_hz = float(mezok[3])
+                rms_x = float(mezok[2])
+                dominans_x_hz = float(mezok[3])
                 amplitudok_x = []
                 amplitudok_y = []
                 amplitudok_z = []
@@ -102,6 +102,14 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
 
                     elozo_teljes_blokk = aktualis_blokk
                     harom_tengely = [amplitudok_x, amplitudok_y, amplitudok_z]
+                    blokkkezdet_s = aktualis_blokk * 256 / 25600
+                    adatsor = [aktualis_blokk, blokkkezdet_s, rms_x, dominans_x_hz]
+
+                    for amplitudok in harom_tengely:
+                        adatsor.extend(amplitudok)
+
+                    adatsor.append(allapot)
+                    csv_iro.writerow(adatsor)
                     legnagyobb = max(max(amplitudok) for amplitudok in harom_tengely)
                     felso_hatar = max(0.1, legnagyobb * 1.1)
 
