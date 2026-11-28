@@ -32,6 +32,8 @@
 typedef struct {
     unsigned blokk;
     float rms_x;
+    float rms_y;
+    float rms_z;
     float dominans_x_hz;
     float dominans_y_hz;
     float dominans_z_hz;
@@ -39,7 +41,6 @@ typedef struct {
     float amplitudok_x[SPEKTRUMPONTOK];
     float amplitudok_y[SPEKTRUMPONTOK];
     float amplitudok_z[SPEKTRUMPONTOK];
-
 } Spektrum;
 
 typedef struct {
@@ -58,13 +59,14 @@ static QueueHandle_t spektrum_sor;
 static QueueHandle_t blokk_sor;
 static EventGroupHandle_t meres_jelek;
 
+// A szimulált gyorsulásjel előállítása két szinuszjel összegzésével
 static void tesztjel_keszites(float ertekek[], int meret, float frekvencia_hz, float amplitudo2){
     const float amplitudo1 = 2.0f;
     const float frekvencia_gyengebb = 1200.0f; // Gyengébb frekvencia a tesztjelben
 
-    for(int n=0; n<meret; n++){
-        float ido_s=(float)n/MINTAVETEL_HZ;
-        ertekek[n]=amplitudo1*sinf(2.0f*PI*frekvencia_hz*ido_s) + amplitudo2*sinf(2.0f*PI*frekvencia_gyengebb*ido_s);
+    for(int n = 0; n < meret; n++){
+        float ido_s = (float)n / MINTAVETEL_HZ;
+        ertekek[n] = amplitudo1*sinf(2.0f*PI*frekvencia_hz*ido_s) + amplitudo2*sinf(2.0f*PI*frekvencia_gyengebb*ido_s);
     }
 }
 
@@ -91,10 +93,8 @@ static esp_err_t kx134_regiszter_olvasas(spi_device_handle_t szenzor, uint8_t ci
     spi_transaction_t olvasas = {
         .length = 16,
         .flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA,
-        .tx_data = { (uint8_t)(cim | 0b10000000), 0b00000000 } // Olvasáskor a cím legfelső bitjét 1-re állítjuk: 1000 0000 = 0x80
+        .tx_data = { (uint8_t)(cim | 0b10000000), 0b00000000 } // Olvasáskor a cím legfelső bitjét 1-re állítjuk
     };
-
-    printf("SPI-kérés: %02X %02X\n", (unsigned)olvasas.tx_data[0], (unsigned)olvasas.tx_data[1]);
 
     esp_err_t hiba = spi_device_polling_transmit(szenzor, &olvasas);
     if (hiba == ESP_OK) {
@@ -108,10 +108,9 @@ static esp_err_t kx134_regiszter_iras(spi_device_handle_t szenzor, uint8_t cim, 
     spi_transaction_t iras = {
         .length = 16,
         .flags = SPI_TRANS_USE_TXDATA,
-        .tx_data = { (uint8_t)(cim & 0b01111111), ertek } // Íráskor a cím legfelső bitjét 0-ra állítjuk: 0111 1111 = 0x7F
+        .tx_data = { (uint8_t)(cim & 0b01111111), ertek } // Íráskor a cím legfelső bitjét 0-ra állítjuk: 0111 1111
     };
 
-    printf("SPI-írás: %02X %02X\n", (unsigned)iras.tx_data[0], (unsigned)iras.tx_data[1]);
     return spi_device_polling_transmit(szenzor, &iras);
 }
 
@@ -244,22 +243,6 @@ static float effektiv_ertek(const float ertekek[], int meret){
     return sqrtf(negyzetosszeg/(float)meret);
 }
 
-// Egy blokk csúcsértékének számítása
-static float csucsertek(const float ertekek[], int meret){
-    if (meret <= 0) {
-        return NAN;
-    }
-    float maximum = 0.0f;
-    for (int i = 0; i < meret; i++)
-    {
-        float nagysag = fabsf(ertekek[i]);
-        if(nagysag > maximum){
-            maximum = nagysag;
-        }
-    }
-    return maximum;
-}
-
 // Domináns frekvencia meghatározása FFT segítségével
 static float dominans_frekvencia(const float ertekek[], int meret, float mintaveteli_frekvencia_hz, float amplitudok[]){
     float ertekek_komplex[2*meret]; // komplex tömb az FFT-hez
@@ -324,8 +307,14 @@ static bool spektrum_kuldese(int kapcsolat) {
         return (xEventGroupGetBits(meres_jelek) & MERES_LEALLT) == 0;
     }
 
-    int64_t formazas_kezdete_us = esp_timer_get_time();
-    int hossz = snprintf(szoveg, sizeof(szoveg), "BLOKK,%u,%.4f,%.1f\nALLAPOT,%u,%c\nSPEKTRUM\n", adat.blokk, adat.rms_x, adat.dominans_x_hz, adat.blokk, adat.allapot);
+    int hossz = snprintf(szoveg, sizeof(szoveg),
+                     "BLOKK,%u,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f\n"
+                     "ALLAPOT,%u,%c\nSPEKTRUM\n",
+                     adat.blokk,
+                     adat.rms_x, adat.dominans_x_hz,
+                     adat.rms_y, adat.dominans_y_hz,    // A három tengely átküldött adatainak sorrendje
+                     adat.rms_z, adat.dominans_z_hz,
+                     adat.blokk, adat.allapot);
 
     size_t tengely_meret = sizeof(adat.amplitudok_x);
     if (hossz < 0 || (size_t)hossz + 3 * tengely_meret > sizeof(szoveg)) {
@@ -335,30 +324,19 @@ static bool spektrum_kuldese(int kapcsolat) {
 
     size_t foglalt = (size_t)hossz;
     const float *tengelyek[] = {
-        adat.amplitudok_x, adat.amplitudok_y, adat.amplitudok_z
+        adat.amplitudok_x, adat.amplitudok_y, adat.amplitudok_z // A bináris amplitúdók sorrendje a szöveges fejléc után: X, Y, Z
     };
 
     for (int i = 0; i < 3; i++) {
         memcpy(szoveg + foglalt, tengelyek[i], tengely_meret);
         foglalt += tengely_meret;
     }
-    int64_t kuldes_kezdete_us = esp_timer_get_time();
-    bool siker = tcp_kuldes(kapcsolat, szoveg, foglalt);
-    int64_t kuldes_vege_us = esp_timer_get_time();
-
-    static unsigned kiirasok = 0;
-    if (siker && kiirasok < 5) {
-        printf("Blokk %u | formázás: %lld ms | TCP-küldés: %lld ms\n", adat.blokk, (long long)((kuldes_kezdete_us - formazas_kezdete_us) / 1000), (long long)((kuldes_vege_us - kuldes_kezdete_us) / 1000));
-        kiirasok++;
-    }
-
-    return siker;
+    return tcp_kuldes(kapcsolat, szoveg, foglalt);
 }
 
 // TCP-kapcsolat létrehozása és a Python klienssel való kommunikáció
 static void tcp_proba(void *argumentum) {
     (void)argumentum;
-    puts("TCP: beléptem a tcp_proba függvénybe.");
 
     // A szerver socket létrehozása (ahol az ESP várakozik a Python kliens kapcsolódására)
     int szerver = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -442,8 +420,6 @@ static void wifi_esemeny(void *argumentum, esp_event_base_t tipus, int32_t azono
 
         static bool proba_inditva = false;
         if (!proba_inditva) {
-            puts("TCP: indítom a próbafeladatot.");
-
             if (xTaskCreate(tcp_proba, "tcp_proba", 4096, NULL, tskIDLE_PRIORITY + 1, NULL) == pdPASS) {
                 proba_inditva = true;
             } else {
@@ -720,15 +696,7 @@ void app_main(void) {
     }
 
     static MeresiBlokk fogadott_blokk;
-    static float jel_400[MINTAK_SZAMA];
-    static float jel_400_1200[MINTAK_SZAMA];
-
-    tesztjel_keszites(jel_400, MINTAK_SZAMA, 400.0f, 0.0f);
-    tesztjel_keszites(jel_400_1200, MINTAK_SZAMA, 400.0f, 1.0f);
-
-    printf("A 400 Hz-es jel csúcsértéke: %.4f m/s²\n", csucsertek(jel_400, MINTAK_SZAMA));
-    printf("A 400 + 1200 Hz-es jel csúcsértéke: %.4f m/s²\n", csucsertek(jel_400_1200, MINTAK_SZAMA));
-
+    
     spektrum_sor = xQueueCreate(1, sizeof(Spektrum));
     if (spektrum_sor == NULL) {
         puts("Nem sikerült létrehozni a spektrum üzenetsorát.");
@@ -740,32 +708,6 @@ void app_main(void) {
         puts("Nem sikerült létrehozni a mérésvezérlést.");
         vQueueDelete(spektrum_sor);
         return;
-    }
-
-    const uint8_t proba[6] = {0x00, 0x10, 0x00, 0xF0, 0x80, 0x08};
-
-    float proba_x = kx134_gyorsulas_m_s2(proba[1], proba[0]);
-    float proba_y = kx134_gyorsulas_m_s2(proba[3], proba[2]);
-    float proba_z = kx134_gyorsulas_m_s2(proba[5], proba[4]);
-
-    printf("A gyorsulások: x %.3f m/s², y %.3f m/s², z %.3f m/s²\n", proba_x, proba_y, proba_z);
-    printf("Pufferpróba: %u teljes minta\n", kx134_puffer_mintak_szama(0b00000001, 0b00000010));
-
-    static MeresiBlokk probablokk;
-    const uint8_t x_felso[4] = {0x00, 0x10, 0x00, 0xF0};
-    uint8_t probaminta[6] = {0, 0, 0, 0xF0, 0x80, 0x08};
-
-    for (unsigned i = 0; i < MINTAK_SZAMA; i++) {
-        probaminta[1] = x_felso[i % 4];
-        minta_hozzaadasa(&probablokk, probaminta);
-    }
-
-    printf("Próbablokk darabszáma: %u\n", probablokk.darab);
-
-    if (probablokk.darab == MINTAK_SZAMA) {
-        float rms = effektiv_ertek(probablokk.x, MINTAK_SZAMA);
-        float dominans = dominans_frekvencia(probablokk.x, MINTAK_SZAMA, MINTAVETEL_HZ, eredmeny.amplitudok_x);
-        printf("Próbablokk: X RMS = %.3f m/s², domináns frekvencia = %.0f Hz\n", rms, dominans);
     }
 
     spi_device_handle_t szenzor = kx134_spi_inditasa();
@@ -799,7 +741,7 @@ void app_main(void) {
         if (szenzoros_meres) {
             meresi_hiba = kx134_meres_inditasa(szenzor);
             if (meresi_hiba == ESP_OK) {
-                puts("A grafikon adatforrása: KX134, X tengely.");
+                puts("A grafikon adatforrása: KX134-1211 (X, Y, Z).");
             }
         } else {
             puts("A grafikon adatforrása: tesztjel.");
@@ -839,7 +781,7 @@ void app_main(void) {
             float rms_x = effektiv_ertek(fogadott_blokk.x, fogadott_blokk.darab);
             float rms_y = effektiv_ertek(fogadott_blokk.y, fogadott_blokk.darab);
             float rms_z = effektiv_ertek(fogadott_blokk.z, fogadott_blokk.darab);
-            bool spektrum_kell = (blokk % 10 == 0);
+            bool spektrum_kell = (blokk % 10 == 0);     // RMS minden blokkból, háromtengelyes spektrum minden tizedikből
 
             if (spektrum_kell) {
                 eredmeny.dominans_x_hz = dominans_frekvencia(fogadott_blokk.x, fogadott_blokk.darab, MINTAVETEL_HZ, eredmeny.amplitudok_x);
@@ -852,7 +794,7 @@ void app_main(void) {
             bool most_elter = elozo_elteres;
 
             if (isfinite(rms_x)) {
-                if (referencia_db < REFERENCIA_BLOKKOK) {
+                if (referencia_db < REFERENCIA_BLOKKOK) {   // A referencia meghatározása az első 50 érvényes X tengelyű RMS-értékből
                     referencia_osszeg += rms_x;
                     referencia_db++;
                     eredmeny.allapot = 'G';
@@ -889,6 +831,8 @@ void app_main(void) {
                 if (isfinite(rms_x) && isfinite(rms_y) && isfinite(rms_z) && isfinite(eredmeny.dominans_x_hz) && isfinite(eredmeny.dominans_y_hz) && isfinite(eredmeny.dominans_z_hz)) {
                     eredmeny.blokk = blokk;
                     eredmeny.rms_x = rms_x;
+                    eredmeny.rms_y = rms_y;
+                    eredmeny.rms_z = rms_z;
                     xQueueOverwrite(spektrum_sor, &eredmeny);
                 } else {
                     printf("Kiértékelési hiba a %u. blokkban.\n", blokk);

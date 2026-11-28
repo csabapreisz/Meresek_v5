@@ -32,12 +32,11 @@ abra.suptitle("A gyorsulás amplitúdóspektruma")
 allapotsor = tengelyek[0].set_title("Várakozás az első blokkra", loc="left", fontsize=10)
 aktualis_blokk = None
 elozo_teljes_blokk = None
-amplitudok = []
 
 with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
     input("Kapcsolódva, a spektrumküldés indításához nyomj Entert.")
 
-    def leallitas_kerese(esemeny):
+    def leallitas_kerese(esemeny):  # A mérés leállításának kérése az Esc billentyűvel
         if esemeny.key == "escape":
             abra.canvas.mpl_disconnect(billentyu_azonosito)
             kapcsolat.sendall(b"L") # Leállítási parancs küldése a szervernek
@@ -55,7 +54,7 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
     ):
         csv_iro = csv.writer(fajl, delimiter=";")
 
-        fejlec = ["blokk", "blokkkezdet_s", "rms_x_m_s2", "dominans_x_hz"]
+        fejlec = ["blokk", "blokkkezdet_s", "rms_x_m_s2", "dominans_x_hz", "rms_y_m_s2", "dominans_y_hz", "rms_z_m_s2", "dominans_z_hz"]
         for nev in ["x", "y", "z"]:
             for frekvencia in frekvenciak:
                 fejlec.append(f"amplitudo_{nev}_{frekvencia}Hz_m_s2")
@@ -79,9 +78,10 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
                 aktualis_blokk = int(mezok[1])
                 rms_x = float(mezok[2])
                 dominans_x_hz = float(mezok[3])
-                amplitudok_x = []
-                amplitudok_y = []
-                amplitudok_z = []
+                rms_y = float(mezok[4])             # Az elküldött adatok kiolvasása
+                dominans_y_hz = float(mezok[5])
+                rms_z = float(mezok[6])
+                dominans_z_hz = float(mezok[7])
                 allapot = "Nincs állapotadat"
 
             elif mezok[0] == "SPEKTRUM":
@@ -95,33 +95,32 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
                 amplitudok_y = ertekek[pontok_szama:2 * pontok_szama]
                 amplitudok_z = ertekek[2 * pontok_szama:]
 
-                if len(amplitudok_x) == len(frekvenciak):
-                    if elozo_teljes_blokk is not None:
-                        if aktualis_blokk != elozo_teljes_blokk + 10:
-                            print(f"Ugrás a teljes blokkok között: "f"{elozo_teljes_blokk} → {aktualis_blokk}")
+                if elozo_teljes_blokk is not None:
+                    if aktualis_blokk != elozo_teljes_blokk + 10:
+                        print(f"Ugrás a teljes blokkok között: "f"{elozo_teljes_blokk} → {aktualis_blokk}")
 
-                    elozo_teljes_blokk = aktualis_blokk
-                    harom_tengely = [amplitudok_x, amplitudok_y, amplitudok_z]
-                    blokkkezdet_s = aktualis_blokk * 256 / 25600
-                    adatsor = [aktualis_blokk, blokkkezdet_s, rms_x, dominans_x_hz]
+                elozo_teljes_blokk = aktualis_blokk
+                harom_tengely = [amplitudok_x, amplitudok_y, amplitudok_z]
+                blokkkezdet_s = aktualis_blokk * 256 / 25600    # A blokk kezdetének kiszámítása a mérés indításához képest
+                adatsor = [aktualis_blokk, blokkkezdet_s, rms_x, dominans_x_hz, rms_y, dominans_y_hz, rms_z, dominans_z_hz]
 
-                    for amplitudok in harom_tengely:
-                        adatsor.extend(amplitudok)
+                for amplitudok in harom_tengely:
+                    adatsor.extend(amplitudok)
 
-                    adatsor.append(allapot)
-                    csv_iro.writerow(adatsor)
-                    legnagyobb = max(max(amplitudok) for amplitudok in harom_tengely)
-                    felso_hatar = max(0.1, legnagyobb * 1.1)
+                adatsor.append(allapot)
+                csv_iro.writerow(adatsor)
+                legnagyobb = max(max(amplitudok) for amplitudok in harom_tengely)
+                felso_hatar = max(0.1, legnagyobb * 1.1)
 
-                    for tengely, vonal, amplitudok in zip(tengelyek, vonalak, harom_tengely):
-                        szakaszok = []
-                        for frekvencia, amplitudo in zip(frekvenciak, amplitudok):
-                            szakaszok.append([(frekvencia, 0), (frekvencia, amplitudo)])
-                        vonal.set_segments(szakaszok)
-                        tengely.set_ylim(0, felso_hatar)
+                for tengely, vonal, amplitudok in zip(tengelyek, vonalak, harom_tengely):
+                    szakaszok = []
+                    for frekvencia, amplitudo in zip(frekvenciak, amplitudok):
+                        szakaszok.append([(frekvencia, 0), (frekvencia, amplitudo)])
+                    vonal.set_segments(szakaszok)
+                    tengely.set_ylim(0, felso_hatar)
 
-                    allapotsor.set_text(f"{aktualis_blokk}. mérési blokk | {allapot}")
-                    abra.canvas.draw_idle()
-                    plt.pause(0.02)
+                allapotsor.set_text(f"{aktualis_blokk}. mérési blokk | {allapot}")
+                abra.canvas.draw_idle()
+                plt.pause(0.02)
 
 plt.close(abra)
