@@ -37,7 +37,7 @@ typedef struct {
     float dominans_x_hz;
     float dominans_y_hz;
     float dominans_z_hz;
-    char allapot;  // G = referenciagyűjtés, R = referenciasávban, E = eltérés
+    char allapot[4];  // Az X, Y és Z tengely állapota, majd a szövegzáró karakter
     float amplitudok_x[SPEKTRUMPONTOK];
     float amplitudok_y[SPEKTRUMPONTOK];
     float amplitudok_z[SPEKTRUMPONTOK];
@@ -309,7 +309,7 @@ static bool spektrum_kuldese(int kapcsolat) {
 
     int hossz = snprintf(szoveg, sizeof(szoveg),
                      "BLOKK,%u,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f\n"
-                     "ALLAPOT,%u,%c\nSPEKTRUM\n",
+                     "ALLAPOT,%u,%s\nSPEKTRUM\n",
                      adat.blokk,
                      adat.rms_x, adat.dominans_x_hz,
                      adat.rms_y, adat.dominans_y_hz,    // A három tengely átküldött adatainak sorrendje
@@ -763,8 +763,9 @@ void app_main(void) {
         }
 
         unsigned referencia_db = 0;
-        float referencia_osszeg = 0.0f;
-        bool elozo_elteres = false;
+        float referencia_osszeg[3] = {0};
+        char elozo_allapot[4] = "GGG";
+        strcpy(eredmeny.allapot, "GGG");
         int64_t max_feldolgozasi_ido_us = 0;
 
         for (unsigned blokk = 0; meresi_hiba == ESP_OK; blokk++) {
@@ -785,31 +786,23 @@ void app_main(void) {
 
             if (spektrum_kell) {
                 eredmeny.dominans_x_hz = dominans_frekvencia(fogadott_blokk.x, fogadott_blokk.darab, MINTAVETEL_HZ, eredmeny.amplitudok_x);
-
                 eredmeny.dominans_y_hz = dominans_frekvencia(fogadott_blokk.y, fogadott_blokk.darab, MINTAVETEL_HZ, eredmeny.amplitudok_y);
-
                 eredmeny.dominans_z_hz = dominans_frekvencia(fogadott_blokk.z, fogadott_blokk.darab, MINTAVETEL_HZ, eredmeny.amplitudok_z);
             }
 
-            bool most_elter = elozo_elteres;
+            if (isfinite(rms_x) && isfinite(rms_y) && isfinite(rms_z)) {
+                const float rms[3] = {rms_x, rms_y, rms_z};
 
-            if (isfinite(rms_x)) {
-                if (referencia_db < REFERENCIA_BLOKKOK) {   // A referencia meghatározása az első 50 érvényes X tengelyű RMS-értékből
-                    referencia_osszeg += rms_x;
-                    referencia_db++;
-                    eredmeny.allapot = 'G';
-                } else {
-                    float referencia_rms = referencia_osszeg / (float)referencia_db;
-                    float kulonbseg = fabsf(rms_x - referencia_rms);
-                    if (kulonbseg > RMS_ELTERES_HATAR) {
-                        most_elter = true;
-                    } else {
-                        most_elter = false;
+                if (referencia_db < REFERENCIA_BLOKKOK) {   // A tengelyenkénti referencia gyűjtése az első 50 érvényes blokkból
+                    for (int i = 0; i < 3; i++) {
+                        referencia_osszeg[i] += rms[i];
                     }
-                    if (most_elter) {
-                        eredmeny.allapot = 'E';
-                    } else {
-                        eredmeny.allapot = 'R';
+                    referencia_db++;
+                } else {
+                    for (int i = 0; i < 3; i++) {   // Az aktuális RMS összehasonlítása az adott tengely referenciájával
+                        float referencia = referencia_osszeg[i] / (float)referencia_db;
+                        float kulonbseg = fabsf(rms[i] - referencia);
+                        eredmeny.allapot[i] = (kulonbseg > RMS_ELTERES_HATAR) ? 'E' : 'R';
                     }
                 }
             }
@@ -818,13 +811,9 @@ void app_main(void) {
                 max_feldolgozasi_ido_us = feldolgozasi_ido_us;
             }
 
-            if (most_elter != elozo_elteres) {
-                if (most_elter) {
-                    printf("%u. blokk: eltérés a referenciától, RMS = %.4f m/s²\n", blokk, rms_x);
-                } else {
-                    printf("%u. blokk: visszatérés a referenciasávba, RMS = %.4f m/s²\n", blokk, rms_x);
-                }
-                elozo_elteres = most_elter;
+            if (strcmp(eredmeny.allapot, elozo_allapot) != 0) {
+                printf("%u. blokk: X=%c, Y=%c, Z=%c\n", blokk, eredmeny.allapot[0], eredmeny.allapot[1], eredmeny.allapot[2]);
+                strcpy(elozo_allapot, eredmeny.allapot);
             }
 
             if (spektrum_kell) {

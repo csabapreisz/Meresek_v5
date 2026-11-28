@@ -10,6 +10,17 @@ frekvenciak = [i * 100 for i in range(129)]
 pontok_szama = len(frekvenciak)
 spektrum_formatum = struct.Struct(f"<{3 * pontok_szama}f")
 allapot_nevek = {"G": "Referenciagyűjtés", "R": "Referenciasávban", "E": "Eltérés"}
+allapot_nevek.update({
+    "GGG": "Referenciagyűjtés",
+    "RRR": "Referenciasávban",
+    "ERR": "Eltérés: X",
+    "RER": "Eltérés: Y",
+    "RRE": "Eltérés: Z",
+    "EER": "Eltérés: X, Y",
+    "ERE": "Eltérés: X, Z",
+    "REE": "Eltérés: Y, Z",
+    "EEE": "Eltérés: X, Y, Z",
+})
 
 abra, tengelyek = plt.subplots(
     3, 1, sharex=True, 
@@ -72,6 +83,7 @@ with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
             if len(mezok) == 3 and mezok[0] == "ALLAPOT":
                 if int(mezok[1]) == aktualis_blokk:
                     allapot = allapot_nevek.get(mezok[2], "Ismeretlen")
+                    print(f"{aktualis_blokk}. blokk | ESP-kód: {mezok[2]} | CSV-be kerül: {allapot}")
                 continue
 
             if mezok[0] == "BLOKK":
