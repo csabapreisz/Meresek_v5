@@ -1,0 +1,2 @@
+Jelen projektmappa a szakdolgozatomhoz kapcsolódó, marás közben fellépő rezgések mérésére és kiértékelésére szolgáló forráskódokat tartalmazza. Megtalálható benne az ESP32-S3 mikrovezérlő C nyelvű programja, a mérési eredmények megjelenítésére és mentésére szolgáló Python-program, valamint a mikrovezérlő nélküli szimulációhoz (Wokwi) szükséges fájlok.
+© 2026 Preisz Csaba Bálint. Minden jog fenntartva.
