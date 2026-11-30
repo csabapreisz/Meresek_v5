@@ -58,6 +58,8 @@ typedef struct {
 static QueueHandle_t spektrum_sor;
 static QueueHandle_t blokk_sor;
 static EventGroupHandle_t meres_jelek;
+static float hann_ablak[MINTAK_SZAMA];
+static float hann_sulyosszeg;
 
 // A szimulált gyorsulásjel előállítása két szinuszjel összegzésével
 static void tesztjel_keszites(float ertekek[], int meret, float frekvencia_hz, float amplitudo2){
@@ -245,14 +247,17 @@ static float effektiv_ertek(const float ertekek[], int meret){
 
 // Domináns frekvencia meghatározása FFT segítségével
 static float dominans_frekvencia(const float ertekek[], int meret, float mintaveteli_frekvencia_hz, float amplitudok[]){
-    float ertekek_komplex[2*meret]; // komplex tömb az FFT-hez
-    for(int i=0; i<2*meret; i++){
-        if (i%2==0){
-            ertekek_komplex[i]=ertekek[i/2]; // valós rész
-        }
-        else{
-            ertekek_komplex[i]=0.0f; // képzetes rész
-        }
+    float ertekek_komplex[2 * MINTAK_SZAMA];
+
+    float atlag = 0.0f; // A blokk átlagos gyorsulásának meghatározása
+    for (int i = 0; i < meret; i++) {
+        atlag += ertekek[i];
+    }
+    atlag /= meret;
+
+    for (int i = 0; i < meret; i++) {
+        ertekek_komplex[2*i] = (ertekek[i] - atlag) * hann_ablak[i];  // Az átlag levonása és a Hann-ablak alkalmazása az FFT bemenetén
+        ertekek_komplex[2*i+1] = 0.0f;
     }
 
     esp_err_t hiba = dsps_fft2r_fc32_ansi(ertekek_komplex, meret); // FFT számítás
@@ -265,19 +270,21 @@ static float dominans_frekvencia(const float ertekek[], int meret, float mintave
         return NAN;
     }
 
-    float maximum_ertek=0.0f;
-    int maximum_index=0;
-    for(int i=0; i<=meret/2; i++){
-        float valos=ertekek_komplex[2*i];
-        float kepzetes=ertekek_komplex[2*i+1];
-        float jelenlegi=sqrtf(valos*valos+kepzetes*kepzetes);
-        amplitudok[i]=jelenlegi/meret;
-        if(i>0 && i<meret/2){
-            amplitudok[i]*=2.0f;  // A pozitív és negatív frekvenciák összeadódnak
+    float maximum_ertek = 0.0f;
+    int maximum_index = 0;
+    amplitudok[0] = fabsf(atlag);
+
+    for (int i = 1; i <= meret / 2; i++) {
+        float valos = ertekek_komplex[2*i];
+        float kepzetes = ertekek_komplex[2*i+1];
+        float jelenlegi = sqrtf(valos*valos + kepzetes*kepzetes);
+        amplitudok[i] = jelenlegi / hann_sulyosszeg;
+        if(i > 0 && i < meret/2){
+            amplitudok[i] *= 2.0f;  // A pozitív és negatív frekvenciák összeadódnak
         }  
-        if(amplitudok[i]>maximum_ertek && i>0){
-            maximum_ertek=amplitudok[i];
-            maximum_index=i;
+        if(amplitudok[i] > maximum_ertek && i > 0){
+            maximum_ertek = amplitudok[i];
+            maximum_index = i;
         }
     }
     return (float)maximum_index*mintaveteli_frekvencia_hz/(float)meret;
@@ -678,6 +685,13 @@ void app_main(void) {
     if (hiba  != ESP_OK) {
         printf( "Nem lehetséges az FFT inicializálása. Hiba = %i", hiba);
         return;
+    }
+
+    dsps_wind_hann_f32(hann_ablak, MINTAK_SZAMA);   // A Hann-ablak súlyainak előállítása és összegzése
+
+    hann_sulyosszeg = 0.0f;
+    for (int i = 0; i < MINTAK_SZAMA; i++) {
+        hann_sulyosszeg += hann_ablak[i];
     }
 
     static MeresiBlokk probablokkok[2];
