@@ -57,7 +57,7 @@ with socket.create_connection(("192.168.4.1", 5000), timeout=10) as kapcsolat:
 
     mappa = Path(__file__).resolve().parent / "meresi_adatok"
     mappa.mkdir(exist_ok=True)
-    fajlnev = datetime.now().strftime("tesztjel_%Y%m%d_%H%M%S_%f.csv")  # CSV fájl a mérési eredmények visszanézhetősége érdekében
+    fajlnev = datetime.now().strftime("meres_%Y%m%d_%H%M%S.csv")  # CSV fájl a mérési eredmények utólagos kiértékelhetősége érdekében
     utvonal = mappa / fajlnev
 
     with (
