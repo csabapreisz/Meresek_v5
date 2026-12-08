@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import socket
 import csv
 import struct
+from time import monotonic
 
 frekvenciak = [i * 100 for i in range(129)]
 pontok_szama = len(frekvenciak)
@@ -75,6 +76,7 @@ with socket.create_connection(("192.168.4.1", 5000), timeout=10) as kapcsolat:
         print(f"A mérés fájlja: {utvonal}")
         kapcsolat.sendall(b"I") # Indítási parancs küldése a szervernek
         plt.show(block=False)
+        kovetkezo_rajzolas = 0.0
         for sor in sorok:
             if not plt.fignum_exists(abra.number):
                 break
@@ -120,6 +122,8 @@ with socket.create_connection(("192.168.4.1", 5000), timeout=10) as kapcsolat:
 
                 adatsor.append(allapot)
                 csv_iro.writerow(adatsor)
+                if monotonic() < kovetkezo_rajzolas:    # A következő blokk fogadása, ha még nem esedékes a rajzolás
+                    continue
                 legnagyobb = max(max(amplitudok) for amplitudok in harom_tengely)
                 felso_hatar = max(0.1, legnagyobb * 1.1)
 
@@ -132,6 +136,7 @@ with socket.create_connection(("192.168.4.1", 5000), timeout=10) as kapcsolat:
 
                 allapotsor.set_text(f"{aktualis_blokk}. mérési blokk | {allapot}")
                 abra.canvas.draw_idle()
-                plt.pause(0.02)
+                plt.pause(0.001)
+                kovetkezo_rajzolas = monotonic() + 0.05
 
 plt.close(abra)
