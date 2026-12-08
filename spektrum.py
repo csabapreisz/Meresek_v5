@@ -44,7 +44,7 @@ allapotsor = tengelyek[0].set_title("Várakozás az első blokkra", loc="left", 
 aktualis_blokk = None
 elozo_teljes_blokk = None
 
-with socket.create_connection(("localhost", 5000), timeout=10) as kapcsolat:
+with socket.create_connection(("192.168.4.1", 5000), timeout=10) as kapcsolat:
     input("Kapcsolódva, a spektrumküldés indításához nyomj Entert.")
 
     def leallitas_kerese(esemeny):  # A mérés leállításának kérése az Esc billentyűvel

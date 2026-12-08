@@ -413,49 +413,53 @@ static void tcp_proba(void *argumentum) {
     vTaskDelete(NULL);
 }
 
-// Wi-Fi eseménykezelő
+// A TCP-szerver indítása a saját Wi-Fi-hálózat elindulásakor
 static void wifi_esemeny(void *argumentum, esp_event_base_t tipus, int32_t azonosito, void *adat) {
     (void)argumentum;
+    (void)adat;
+    static bool szerver_elindult = false;
 
-    if (tipus == WIFI_EVENT && azonosito == WIFI_EVENT_STA_START) {
-        ESP_ERROR_CHECK(esp_wifi_connect());
-    }
+    if (tipus == WIFI_EVENT && azonosito == WIFI_EVENT_AP_START && !szerver_elindult) {
+        puts("A saját Wi-Fi-hálózat elindult.");
 
-    if (tipus == IP_EVENT && azonosito == IP_EVENT_STA_GOT_IP) {
-        const ip_event_got_ip_t *esemeny = adat;
-        printf("Wi-Fi IP-cím: " IPSTR "\n", IP2STR(&esemeny->ip_info.ip));
-
-        static bool proba_inditva = false;
-        if (!proba_inditva) {
-            if (xTaskCreate(tcp_proba, "tcp_proba", 4096, NULL, tskIDLE_PRIORITY + 1, NULL) == pdPASS) {
-                proba_inditva = true;
-            } else {
-                puts("TCP: nem sikerült létrehozni a próbafeladatot.");
-            }
+        if (xTaskCreate(tcp_proba, "tcp_proba", 4096, NULL, tskIDLE_PRIORITY + 1, NULL) == pdPASS) {
+            szerver_elindult = true;
+        } else {
+            puts("A TCP-szerver indítása sikertelen.");
         }
     }
 }
 
-// Wi-Fi indítása és konfigurálása
+// A mérőeszköz saját Wi-Fi-hálózatának létrehozása
 static void wifi_inditasa(void) {
     ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
+
+    esp_netif_t *halozati_felulet = esp_netif_create_default_wifi_ap();
 
     wifi_init_config_t alap = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&alap));
 
-    ESP_ERROR_CHECK(esp_event_handler_register(
-        WIFI_EVENT, WIFI_EVENT_STA_START, wifi_esemeny, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(
-        IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_esemeny, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_START, wifi_esemeny, NULL));
 
-    wifi_config_t halozat = { .sta = { .ssid = "Wokwi-GUEST" } };
+    wifi_config_t halozat = {
+        .ap = {
+            .ssid = "ESP32-S3", // A saját Wi-Fi-hálózat neve
+            .password = "Meres2026",  // A saját Wi-Fi-hálózat jelszava
+            .channel = 1,
+            .max_connection = 1,
+            .authmode = WIFI_AUTH_WPA2_PSK
+        }
+    };
 
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &halozat));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &halozat));
     ESP_ERROR_CHECK(esp_wifi_start());
+
+    esp_netif_ip_info_t ip;
+    ESP_ERROR_CHECK(esp_netif_get_ip_info(halozati_felulet, &ip));
+    printf("A műszer IP-címe: " IPSTR "\n", IP2STR(&ip.ip));
 }
 
 // A gyorsulásmérő SPI-kapcsolatának inicializálása
@@ -826,7 +830,6 @@ void app_main(void) {
             }
 
             if (strcmp(eredmeny.allapot, elozo_allapot) != 0) {
-                printf("%u. blokk: X=%c, Y=%c, Z=%c\n", blokk, eredmeny.allapot[0], eredmeny.allapot[1], eredmeny.allapot[2]);
                 strcpy(elozo_allapot, eredmeny.allapot);
             }
 
@@ -843,7 +846,7 @@ void app_main(void) {
             }
 
             if (blokk % 100 == 99) {
-                printf("Max. RMS+FFT idő: %lld us\n", (long long)max_feldolgozasi_ido_us);
+                //printf("Max. RMS+FFT idő: %lld us\n", (long long)max_feldolgozasi_ido_us);
                 max_feldolgozasi_ido_us = 0;
             }   
         }
